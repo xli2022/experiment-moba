@@ -23,7 +23,9 @@ async function init() {
     antialias: true,
     alpha: true,
   });
-  await loadHeroes();
+  await loadHeroes((loaded, total) => {
+    el('#loader small').textContent = `Loading heroes… ${loaded} / ${total}`;
+  });
   const gallery = new Gallery(renderer);
   const choose = selectScreen(gallery);
   let session: Session | undefined;
@@ -34,7 +36,7 @@ async function init() {
     el('#notice').hidden = true;
     el('#selection').hidden = true;
     view ??= new BattleView(renderer);
-    session = new Session(match, view, gallery.portraits, quit);
+    session = new Session(match, view, quit);
   }
   function quit() {
     session?.destroy();

@@ -1,5 +1,6 @@
 import type { HeroId } from '../game/heroes';
 import { heroes } from '../game/heroes';
+import { heroArt } from '../render/heroArt';
 import { validName } from '../game/commands';
 import { Room, makeCode } from '../net/room';
 import { online, tabs } from '../net/transport';
@@ -104,7 +105,7 @@ export class Lobby {
         .slice(side * 5, side * 5 + 5)
         .map(
           (s) => `<div class="seat ${s.bot ? 'bot' : ''}">
-   <span>${s.bot ? 'Bot' : s.id === room.link.id ? 'You' : s.name}</span><b>${heroes[s.hero].name}</b></div>`,
+   <img src="${heroArt[s.hero].portrait}" alt=""><span>${s.bot ? 'Bot' : s.id === room.link.id ? 'You' : s.name}</span><b>${heroes[s.hero].name}</b></div>`,
         )
         .join('');
     const otherFull = roster.every((s, i) => i < 5 === room.slot < 5 || !s.bot);

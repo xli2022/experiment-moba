@@ -1,4 +1,5 @@
 import { heroIds, heroes, type HeroId } from '../game/heroes';
+import { heroArt } from '../render/heroArt';
 import type { Gallery } from '../render/actors';
 import { el, skillBar, skillTip, tip } from './common';
 import { icon } from './icons';
@@ -23,7 +24,7 @@ export function selectScreen(gallery: Gallery) {
  <div id="choices"><div class="chooseTitle">Select Hero</div>${heroIds
    .map(
      (id) =>
-       `<button class="portrait ${id}" data-hero="${id}" aria-label="Select ${heroes[id].name}" title="${heroes[id].name}"><img src="${gallery.portraits[id]}" alt="${heroes[id].name}"><span>${icon('check')}</span></button>`,
+       `<button class="portrait ${id}" data-hero="${id}" aria-label="Select ${heroes[id].name}" title="${heroes[id].name}"><img src="${heroArt[id].portrait}" alt="${heroes[id].name}"><span>${icon('check')}</span></button>`,
    )
    .join('')}</div>
  <div class="actions"><button data-do="rooms" class="outlined">${icon('group')}Multiplayer</button>
@@ -35,10 +36,11 @@ export function selectScreen(gallery: Gallery) {
     const h = heroes[id];
     for (const b of root.querySelectorAll<HTMLButtonElement>('[data-hero]'))
       b.setAttribute('aria-pressed', String(b.dataset.hero === id));
-    el('#heroInfo').innerHTML = `<article class="${h.name.length > 5 ? 'longName' : ''}">
+    el('#heroInfo').innerHTML =
+      `<article class="${h.name.length > 5 ? 'longName' : h.name.length > 3 ? 'mediumName' : ''}">
    <div class="eyebrow"><i></i>${h.title}</div>
    <h1>${h.name}</h1>
-   <div class="traits">${icon(heroes[id].kit === 'archer' ? 'bow' : 'shield')}${h.role}<i></i>${icon(heroes[id].kit === 'archer' ? 'target' : 'sword')}${h.range > 3 ? 'Ranged' : 'Melee'}</div>
+   <div class="traits">${icon(h.icon)}${h.role}<i></i>${icon(h.range > 3 ? 'target' : 'sword')}${h.range > 3 ? 'Ranged' : 'Melee'}</div>
    <p>${h.bio}</p>
    <div class="rule">Abilities</div>
    <div class="skills">${skillBar(id)}</div></article>`;

@@ -17,6 +17,7 @@ export type Kind = 'hero' | 'tower' | 'core' | 'minion';
 type EffectKind =
   | 'attack'
   | 'hit'
+  | 'heal'
   | 'fall'
   | 'cast'
   | 'recall'
@@ -347,7 +348,6 @@ export class Game {
       u.dz = b.z - a.z;
     }
     const scale = 100 + (u.level - 1) * 8 + u.items[0] * 18;
-    const archer = heroes[u.hero].kit === 'archer';
     if (s.shape === 'dash' || s.shape === 'leap') {
       u.stop();
       b = clearTrees(b);
@@ -356,26 +356,36 @@ export class Game {
       this.effect('dash', u, u, i, a, b);
     }
     this.effect('cast', u, u, i, a, b);
-    if (archer && i === 2) {
-      u.boost = 2 * HZ;
-      return;
+    const scaled = (amount: number) => Math.round((amount * scale) / 100);
+    if (s.heal || s.shield || s.boost) {
+      for (const ally of this.heroes) {
+        if (!ally.alive || ally.team !== u.team) continue;
+        if (s.allies ? !near(ally, b, Math.round(s.radius * 100) + ally.radius) : ally !== u)
+          continue;
+        if (s.boost) ally.boost = Math.max(ally.boost, s.boost * HZ);
+        if (s.shield) {
+          ally.shield = Math.max(ally.shield, scaled(s.shield));
+          ally.guard = 4 * HZ;
+        }
+        if (s.heal && ally.hp < ally.max) {
+          const amount = Math.min(ally.max - ally.hp, scaled(s.heal));
+          ally.hp += amount;
+          this.effect('heal', u, ally, amount);
+        }
+      }
     }
-    if (!archer && i === 1) {
-      u.shield = Math.round(3.2 * scale);
-      u.guard = 4 * HZ;
-      u.hp = Math.min(u.max, u.hp + 120);
-      return;
-    }
-    const damage = Math.round(
-      ((archer ? [170, 145, 0, 410] : [195, 0, 140, 375])[i] * scale) / 100,
-    );
+    if (!s.damage && !s.slow && !s.stun) return;
     for (const v of this.units) {
       if (!v.alive || v.team === u.team || v.structure) continue;
       const r = Math.round(s.radius * 100) + v.radius;
-      if (s.shape === 'line' || s.shape === 'dash' ? segmentHits(a, b, v, r) : near(b, v, r)) {
-        if ((archer && i === 1) || (!archer && i === 2)) v.slow = 40;
-        if (!archer && i === 3) v.stun = 30;
-        this.hit(u, v, damage);
+      const inArea =
+        s.shape === 'line' || s.shape === 'dash' ? segmentHits(a, b, v, r) : near(b, v, r);
+      if (!inArea) continue;
+      if (s.slow) v.slow = Math.max(v.slow, s.slow * HZ);
+      if (s.stun) v.stun = Math.max(v.stun, s.stun * HZ);
+      if (s.damage) {
+        const bonus = s.finisher && v.hp * 2 < v.max ? s.finisher : 0;
+        this.hit(u, v, scaled(s.damage + bonus));
       }
     }
   }
@@ -572,29 +582,52 @@ export class Game {
       this.move(u, point(u.wp));
     }
   }
+  private botHeal(u: Unit) {
+    if (heroes[u.hero].kit !== 'support' || !u.canCast(1) || u.inBase) return false;
+    const range = heroes[u.hero].skills[1].range * 100;
+    let target: Unit | undefined;
+    for (const ally of this.heroes) {
+      if (!ally.alive || ally.team !== u.team || !near(u, ally, range)) continue;
+      if (ally.hp < ally.max * 0.78 && (!target || ally.hp * target.max < target.hp * ally.max))
+        target = ally;
+    }
+    if (!target) return false;
+    this.cast(u, 1, target);
+    return true;
+  }
   private botCast(u: Unit, v: Unit) {
     if (v.structure) return;
-    const archer = heroes[u.hero].kit === 'archer';
-    if (!archer && u.canCast(1) && u.hp < u.max * 0.8) {
-      this.cast(u, 1, v);
-      return;
-    }
-    if (v.kind === 'hero' && u.canCast(3) && near(u, v, archer ? 1060 : 920)) {
-      this.cast(u, 3, v);
-      return;
-    }
-    if (u.canCast(0) && near(u, v, archer ? 1080 : 392)) {
-      this.cast(u, 0, v);
-      return;
-    }
-    if (archer && u.canCast(1)) {
-      this.cast(u, 1, v);
-      return;
-    }
-    if (!archer && u.canCast(2) && near(u, v, 690) && !near(u, v, 285)) this.cast(u, 2, v);
+    const { kit, skills } = heroes[u.hero];
+    const ready = (i: number) => {
+      const s = skills[i];
+      return u.canCast(i) && near(u, v, (s.range || s.radius) * 100 + v.radius);
+    };
+    if ((kit === 'knight' || kit === 'assassin') && u.canCast(1) && u.hp < u.max * 0.8)
+      return this.cast(u, 1, u);
+    if (kit === 'mage' && u.canCast(2) && (ready(2) || u.hp < u.max * 0.6))
+      return this.cast(u, 2, u);
+    if (
+      kit === 'support' &&
+      u.canCast(2) &&
+      this.heroes.some(
+        (ally) =>
+          ally.alive &&
+          ally.team === u.team &&
+          near(u, ally, skills[2].radius * 100) &&
+          this.tick - ally.lastHit < 2 * HZ,
+      )
+    )
+      return this.cast(u, 2, u);
+    if (v.kind === 'hero' && ready(3) && (kit !== 'assassin' || v.hp * 2 < v.max))
+      return this.cast(u, 3, v);
+    if (ready(0)) return this.cast(u, 0, v);
+    if ((kit === 'archer' || kit === 'mage') && ready(1)) return this.cast(u, 1, v);
+    if ((kit === 'assassin' || (kit === 'knight' && !near(u, v, 285))) && ready(2))
+      this.cast(u, 2, v);
   }
   private auto(u: Unit) {
     const bot = u.kind === 'hero';
+    const castNow = bot && (this.tick + u.id) % 10 === 0 && !this.botHeal(u);
     if (bot) {
       if (u.hp < u.max * 0.17) u.retreat = true;
       if (u.hp > u.max * 0.88) u.retreat = false;
@@ -625,7 +658,7 @@ export class Game {
         this.march(u);
         return;
       }
-      if (bot && (this.tick + u.id) % 10 === 0) {
+      if (castNow) {
         this.botCast(u, v);
         if (!v.alive) return;
       }

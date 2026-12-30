@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { Game } from '../src/game/game';
-import { solo, type Command, HZ } from '../src/game/commands';
+import { heroIds } from '../src/game/heroes';
+import { solo, fillBots, type Command, HZ } from '../src/game/commands';
 import { findPath, groves, near, pt, segmentHits } from '../src/game/map';
 
 function step(g: Game, ...commands: Command[]) {
@@ -22,6 +23,85 @@ it('opens all lanes with equal minion waves and a five vs five roster', () => {
         game.units.filter((u) => u.team === team && u.lane === lane && u.kind === 'minion'),
       ).toHaveLength(4);
   }
+});
+it('fills around each human pick and keeps deliberate duplicates', () => {
+  for (const id of heroIds) {
+    const seats = solo(id);
+    expect(seats[0].hero).toBe(id);
+    for (const start of [0, 5])
+      expect(new Set(seats.slice(start, start + 5).map((seat) => seat.hero))).toEqual(
+        new Set(heroIds),
+      );
+  }
+  const seats = solo('azura');
+  seats[1] = { hero: 'azura', bot: false, name: 'Friend' };
+  fillBots(seats);
+  expect(seats.slice(0, 2).map((seat) => seat.hero)).toEqual(['azura', 'azura']);
+  expect(new Set(seats.slice(0, 5).map((seat) => seat.hero)).size).toBe(4);
+});
+
+it('heals only allied heroes with Azura, caps health and protects allies in range', () => {
+  const g = new Game(solo('azura'));
+  const [p, ally, other] = g.heroes;
+  const enemy = g.heroes[5];
+  for (const [i, unit] of [p, ally, enemy].entries()) {
+    unit.bot = false;
+    unit.x = i * 175;
+    unit.z = 0;
+    unit.hp -= 250;
+  }
+  const w: Command = { type: 'cast', index: 1, x: 180, z: 0 };
+  step(g, w, { ...w, index: 2 });
+  expect(p.hp).toBe(p.max - 70);
+  expect(ally.hp).toBe(ally.max - 70);
+  expect(enemy.hp).toBe(enemy.max - 250);
+  expect(ally.shield).toBe(150);
+  expect(ally.boost).toBe(2 * HZ);
+  expect(other.shield).toBe(0);
+  expect(enemy.shield).toBe(0);
+  p.level = 3;
+  step(g, { ...w, index: 3 });
+  expect(ally.hp).toBe(ally.max);
+  expect(enemy.hp).toBe(enemy.max - 250 - Math.round(235 * 1.16));
+});
+
+it('cuts through targets with Masamune and finishes a wounded hero with bonus damage', () => {
+  const g = new Game(solo('masamune'));
+  const p = g.heroes[0],
+    enemy = g.heroes[5],
+    healthy = g.heroes[6];
+  Object.assign(p, { x: 0, z: 0, level: 3 });
+  Object.assign(enemy, { x: 330, z: 0, bot: false, hp: 490 });
+  Object.assign(healthy, { x: 600, z: 260, bot: false });
+  const q: Command = { type: 'cast', index: 0, x: 600, z: 0 };
+  step(g, q);
+  expect(p.x).toBe(600);
+  expect(enemy.hp).toBe(490 - Math.round(165 * 1.16));
+  expect(healthy.hp).toBe(healthy.max);
+  step(g, { ...q, index: 3 });
+  expect(g.effects.find((e) => e.kind === 'hit' && e.to === enemy.id)?.value).toBe(
+    Math.round(470 * 1.16),
+  );
+  expect(enemy.alive).toBe(false);
+  expect(healthy.hp).toBe(healthy.max - Math.round(290 * 1.16));
+});
+
+it('freezes enemies and refreshes longer slows with Efrigid without shielding foes', () => {
+  const g = new Game(solo('efrigid')),
+    p = g.heroes[0],
+    enemy = g.heroes[5];
+  Object.assign(p, { x: 0, z: 0 });
+  Object.assign(enemy, { x: 300, z: 0, bot: false });
+  const c: Command = { type: 'cast', index: 1, x: 300, z: 0 };
+  step(g, c, { ...c, index: 2 }, { ...c, index: 0 });
+  expect(enemy.stun).toBe(HZ);
+  expect(enemy.slow).toBe(3 * HZ);
+  expect(enemy.hp).toBe(enemy.max - 135 - 155);
+  expect(enemy.shield).toBe(0);
+  expect(p.shield).toBe(230);
+  run(g, HZ);
+  expect(enemy.stun).toBe(0);
+  expect(enemy.slow).toBe(2 * HZ);
 });
 it('unlocks structures only after breaking through an entire lane', () => {
   const game = new Game();

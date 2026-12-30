@@ -2,7 +2,15 @@
 
 **[Play Veilfall on GitHub Pages](https://xli2022.github.io/experiment-moba/)**
 
-A playable 5v5 browser MOBA built with TypeScript, Three.js and Vite. Fee is a ranged archer and Lancelot is a melee knight. The two animated models can repeat on either team. Minions, towers and Cores are procedural stand-ins.
+A playable 5v5 browser MOBA built with TypeScript, Three.js and Vite. All five heroes have animated models, hand-painted portraits and four abilities. Bots pick heroes missing from your team. Friends can still choose the same hero. Minions, towers and Cores are procedural stand-ins.
+
+| Hero | Role | Play style |
+| --- | --- | --- |
+| Fee | Marksman | Pierce groups with arrows and dash out of danger. |
+| Lancelot | Vanguard | Charge into a fight and absorb damage with a shield. |
+| Azura | Support | Heal allied heroes in a circle and give nearby allies shields and speed. |
+| Masamune | Assassin | Dash through enemies and finish targets below half health. |
+| Efrigid | Mage | Freeze groups and slow enemies who get too close. |
 
 ## Play with friends
 
@@ -71,12 +79,10 @@ Pick a hero first, then open **Multiplayer**. Choose the same connection mode on
 
 ## Adding a hero model
 
-The runtime imports GLBs directly from the project. Keep the original Blender files for editing.
-
-1. Put the new GLB in its own folder. Export a skinned model standing at the origin, facing +Z with +Y up. The current files contain `idle`, `move`, `attack` and `die` clips.
-2. In [heroes.ts](src/game/heroes.ts) add a unique key under `heroes`. Spread the existing `archer` or `knight` kit for a temporary moveset, then set name, title and bio. The key is also the network hero ID.
-3. In [actors.ts](src/render/actors.ts) add the same key to `models` with a literal `new URL('../../Name/Name.glb', import.meta.url).href`, scale, yaw in radians and portrait camera height. Match the existing height of about 1.75 units. Portraits are rendered automatically. Materials ending in `_LowPoly` receive the enemy cloth tint.
-4. [commands.ts](src/game/commands.ts) cycles through registered heroes to populate the five slots on each side. To introduce a new ability set, also update skill execution and bot choices in [game.ts](src/game/game.ts), the skill art mapping in [common.ts](src/ui/common.ts) and the effects in [battle.ts](src/render/battle.ts). Increment `PROTOCOL` for incompatible gameplay or network changes so different builds cannot start together.
+1. Add `assets/heroes/Name/Name_lowpoly_animated.glb` and `assets/heroes/Name/portrait.webp`. Match the existing 156 × 156 square portraits. Keep Blender projects local. Git ignores them.
+2. Export a skinned model about 1.75 units tall at the origin, facing +Z with +Y up. Include the `idle`, `move`, `attack` and `die` clips. Materials ending in `_LowPoly` receive the enemy cloth tint.
+3. Register the hero and its four skills in [heroes.ts](src/game/heroes.ts). The key doubles as the network hero ID. Add the same key and literal model and portrait URLs to [heroArt.ts](src/render/heroArt.ts). The selector, team lists, HUD and scoreboard all use that portrait.
+4. Map the ability icons in [common.ts](src/ui/common.ts) and effects in [battle.ts](src/render/battle.ts). For new mechanics or bot decisions, update [game.ts](src/game/game.ts). Increment `PROTOCOL` for incompatible gameplay changes so different builds cannot start together.
 
 Original generated environment and skill art, with prompts, are recorded in [ART.md](ART.md).
 
@@ -89,4 +95,4 @@ npm run build
 npm run test:browser
 ```
 
-Vitest covers a complete bot match, route planning, combat, goals, recall, respawn, upgrades, command validation, ten simulated participants, disconnections and divergence detection. The browser suite needs installed Google Chrome. It builds and serves the game, runs solo and two-page multiplayer checks and writes screenshots to `.checks/`. It substitutes a local test relay for public signaling while exercising actual WebRTC data channels. It does not exercise internet routing or public relay availability.
+Vitest covers a complete bot match, route planning, combat, goals, recall, respawn, upgrades, command validation, ten simulated participants, disconnections and divergence detection. The browser suite needs installed Google Chrome. It builds and serves the game, checks the five portraits and hero selection at desktop and mobile sizes, runs solo and two-page multiplayer checks and writes screenshots to `.checks/`. It substitutes a local test relay for public signaling while exercising actual WebRTC data channels. It does not exercise internet routing or public relay availability.

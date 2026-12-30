@@ -549,9 +549,15 @@ export class BattleView {
         );
         this.halo(x, y, from?.structure ? 13 : 7, color);
       } else if (e.kind === 'cast' && e.hero) {
-        const archer = heroes[e.hero].kit === 'archer';
-        const c = e.value === 3 ? gold : archer ? '#69ffc3' : '#82d7ff';
-        if ((archer && (e.value === 0 || e.value === 3)) || e.value === 2) {
+        const skill = heroes[e.hero].skills[e.value];
+        const c = {
+          fee: e.value === 3 ? gold : '#69ffc3',
+          lancelot: e.value === 3 ? gold : '#82d7ff',
+          azura: ['#ff74c9', '#7dffb0', '#cf97ff', '#ffda88'][e.value],
+          masamune: e.value === 1 ? '#c582ff' : '#ff6550',
+          efrigid: '#83eaff',
+        }[e.hero];
+        if (skill.shape === 'line' || skill.shape === 'dash') {
           ctx.globalAlpha = (1 - t) * 0.3;
           this.line(a.x, a.y, b.x, b.y, e.value === 3 ? s * 2 : s * 0.72, c);
           ctx.globalAlpha = 1 - t;
@@ -559,7 +565,7 @@ export class BattleView {
           this.line(a.x, a.y, b.x, b.y, 1.8, '#fff6ce');
           this.halo(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, s * 0.78, c);
         } else {
-          const radius = heroes[e.hero].skills[e.value].radius;
+          const radius = skill.radius;
           this.ring(e.b, radius, c, c + '24', 2);
           this.ring(e.b, radius * (0.3 + 0.7 * t), c, '', 4);
           for (let j = 0; j < 12; j++) {
@@ -568,6 +574,9 @@ export class BattleView {
             this.line(x + 9, y - s * 2 * (1 - t), x, y - s * 2 * (1 - t) + s * 0.6, 2, c);
           }
         }
+      } else if (e.kind === 'heal') {
+        this.halo(b.x, b.y, s * 0.95, '#5fffa4');
+        this.text('+' + e.value, b.x, b.y - t * 44 - 38, 16, '#7effad');
       } else if (e.kind === 'hit') {
         const mine = e.to === this.player.id;
         if (e.from === this.player.id || mine) {

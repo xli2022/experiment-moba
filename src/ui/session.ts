@@ -1,6 +1,7 @@
 import { Game, Unit, bounty, MP, RECALL } from '../game/game';
 import { STEP, HZ } from '../game/commands';
-import { gear, heroes, keys, type HeroId } from '../game/heroes';
+import { gear, heroes, keys } from '../game/heroes';
+import { heroArt } from '../render/heroArt';
 import { clamp, pt } from '../game/map';
 import type { Lockstep } from '../net/lockstep';
 import type { BattleView } from '../render/battle';
@@ -40,7 +41,6 @@ export class Session {
   constructor(
     private match: Lockstep,
     private view: BattleView,
-    private portraits: Record<HeroId, string>,
     private quit: () => void,
   ) {
     this.g = match.game;
@@ -55,13 +55,13 @@ export class Session {
       .filter((a) => a.team === p.team && a !== p)
       .map(
         (u) =>
-          `<button data-ally="${u.id}" title="Follow ${u.name}"><img alt="${u.name}" src="${portraits[u.hero]}"><span><i id="hp${u.id}"></i></span></button>`,
+          `<button data-ally="${u.id}" title="Follow ${u.name}"><img alt="${u.name}" src="${heroArt[u.hero].portrait}"><span><i id="hp${u.id}"></i></span></button>`,
       )
       .join('')}</div>
     <div id="feed"></div>
     <div id="objective">${instructions}</div><div id="status" hidden></div>
     <div class="hud">
-     <button class="identity" data-do="follow" title="Center camera (Space)"><img src="${portraits[p.hero]}" alt="${heroes[p.hero].name}"><b id="level">1</b></button>
+     <button class="identity" data-do="follow" title="Center camera (Space)"><img src="${heroArt[p.hero].portrait}" alt="${heroes[p.hero].name}"><b id="level">1</b></button>
      <div class="vitals"><div><strong>${heroes[p.hero].name}</strong><span id="kda"></span></div>
       <div class="meter"><i id="hp"></i><span id="hpText"></span></div>
       <div class="meter mp"><i id="mp"></i><span id="mpText"></span></div>
@@ -331,7 +331,7 @@ export class Session {
     board.hidden = !visible;
     if (!visible) return;
     const row = (u: Unit) =>
-      `<div class="stat ${u === this.hero ? 'mine' : ''}"><span><img src="${this.portraits[u.hero]}">${u.name} ${u.bot ? '<small>AI</small>' : ''}</span><b>${u.level}</b><b>${u.kills} / ${u.deaths} / ${u.assists}</b><b>${u.cs}</b><b>${u.gold}</b></div>`;
+      `<div class="stat ${u === this.hero ? 'mine' : ''}"><span><img src="${heroArt[u.hero].portrait}" alt="${heroes[u.hero].name}" title="${heroes[u.hero].name}">${u.name} ${u.bot ? '<small>AI</small>' : ''}</span><b>${u.level}</b><b>${u.kills} / ${u.deaths} / ${u.assists}</b><b>${u.cs}</b><b>${u.gold}</b></div>`;
     board.innerHTML = [0, 1]
       .map(
         (team) =>
@@ -368,9 +368,18 @@ export class Session {
       };
     });
   }
-  private feed(s: string) {
+  private feed(s: string, killer?: Unit, victim?: Unit) {
     const item = document.createElement('div');
     item.textContent = s;
+    for (const u of [killer, victim]) {
+      if (u?.kind !== 'hero') continue;
+      const portrait = new Image();
+      portrait.src = heroArt[u.hero].portrait;
+      portrait.alt = heroes[u.hero].name;
+      portrait.className = u.team === this.hero.team ? 'ally' : 'foe';
+      if (u === killer) item.prepend(portrait);
+      else item.append(portrait);
+    }
     el('#feed').prepend(item);
     window.setTimeout(() => item.remove(), 3600);
   }
@@ -382,6 +391,8 @@ export class Session {
         if (target.kind === 'hero')
           this.feed(
             `${from?.idLabel ?? 'Minion'} defeated ${target === this.hero ? 'you' : target.name}`,
+            from,
+            target,
           );
         if (target.kind === 'tower')
           this.feed(

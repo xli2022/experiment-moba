@@ -12,7 +12,7 @@ import type { Transport } from './transport';
 export interface Player extends Seat {
   id: string;
 }
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 export const TIMEOUT = 12000;
 type Input = { type: 'input'; tick: number; commands: Command[] };
 type Turn = { type: 'turn'; frame: Frame };

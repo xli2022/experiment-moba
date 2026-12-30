@@ -2,21 +2,8 @@ import * as T from 'three';
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { heroIds, heroes, type HeroId } from '../game/heroes';
+import { heroArt } from './heroArt';
 
-const models: Record<HeroId, { url: string; scale: number; yaw: number; portrait: number }> = {
-  fee: {
-    url: new URL('../../Fee/Fee_lowpoly_animated.glb', import.meta.url).href,
-    scale: 1,
-    yaw: 0,
-    portrait: 1.5,
-  },
-  lancelot: {
-    url: new URL('../../Lancelot/Lancelot_lowpoly_animated.glb', import.meta.url).href,
-    scale: 1,
-    yaw: 0,
-    portrait: 1.51,
-  },
-};
 const assets = new Map<HeroId, GLTF>();
 const enemyCloth = new Map<T.Material, T.Material>();
 // Shift saturated green and blue cloth into the opponent palette. Preserve
@@ -40,11 +27,11 @@ function rivalMaterial(base: T.MeshStandardMaterial) {
   }
   return enemyCloth.get(base)!;
 }
-export async function loadHeroes() {
+export async function loadHeroes(progress: (loaded: number, total: number) => void) {
   const loader = new GLTFLoader();
   await Promise.all(
     heroIds.map(async (id) => {
-      const asset = await loader.loadAsync(models[id].url);
+      const asset = await loader.loadAsync(heroArt[id].model);
       asset.scene.traverse((obj) => {
         if (obj instanceof T.Mesh) {
           obj.frustumCulled = false;
@@ -56,6 +43,7 @@ export async function loadHeroes() {
         }
       });
       assets.set(id, asset);
+      progress(assets.size, heroIds.length);
     }),
   );
 }
@@ -73,8 +61,6 @@ export class Actor {
         if (o instanceof T.Mesh && o.material.name.endsWith('_LowPoly'))
           o.material = rivalMaterial(o.material);
       });
-    body.scale.setScalar(models[id].scale);
-    body.rotation.y = models[id].yaw;
     this.root.add(body);
     this.mixer = new T.AnimationMixer(body);
     for (const clip of g.animations) {
@@ -117,22 +103,17 @@ export class Gallery {
   scene = new T.Scene();
   camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.01, 25);
   actors = {} as Record<HeroId, Actor>;
-  portraits = {} as Record<HeroId, string>;
   selected: HeroId = heroIds[0];
   rotation = 0;
   private age = 0;
   constructor(private renderer: T.WebGLRenderer) {
     lights(this.scene);
-    this.renderer.setSize(256, 256, false);
     for (const id of heroIds) {
       const actor = (this.actors[id] = new Actor(id));
       this.scene.add(actor.root);
-      actor.root.rotation.y = heroes[id].kit === 'archer' ? 0.15 : -0.3;
+      // Give Efrigid's orbiting crystals some clearance at the top of the gallery.
+      if (id === 'efrigid') actor.root.scale.setScalar(0.93);
       actor.mixer.update(0.6);
-      const cam = new T.OrthographicCamera(-0.3, 0.3, 0.3, -0.3, 0.1, 10);
-      cam.position.set(0, models[id].portrait, 4);
-      this.renderer.render(this.scene, cam);
-      this.portraits[id] = this.renderer.domElement.toDataURL('image/webp');
       actor.root.visible = false;
     }
     this.select(heroIds[0]);

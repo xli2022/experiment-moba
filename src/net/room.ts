@@ -1,4 +1,4 @@
-import { lineup, solo, validName, validHero } from '../game/commands';
+import { fillBots, lineup, solo, validName, validHero } from '../game/commands';
 import type { HeroId } from '../game/heroes';
 import { Lockstep, PROTOCOL, type Player } from './lockstep';
 import { local, type Transport } from './transport';
@@ -87,6 +87,7 @@ export class Room {
     }
   }
   private publish() {
+    fillBots(this.players);
     this.link.send({ type: 'roster', version: PROTOCOL, players: this.players });
   }
   private leave(id: string) {
@@ -125,11 +126,12 @@ export class Room {
         this.swap(id);
         return;
       }
-      if (p.type !== 'join' || !validHero(p.hero) || !validName(p.name)) return;
+      if (p.type !== 'join') return;
       if (p.version !== PROTOCOL) {
         this.link.send({ type: 'version' }, id);
         return;
       }
+      if (!validHero(p.hero) || !validName(p.name)) return;
       let slot = this.players.findIndex((s) => s.id === id);
       if (slot < 0) {
         const first = this.players.slice(0, 5).filter((s) => !s.bot).length;
@@ -140,10 +142,10 @@ export class Room {
           return;
         }
         this.players[slot] = { id, hero: p.hero, name: p.name, bot: false };
+        this.publish();
         this.onChange();
       }
       this.seen.set(id, performance.now());
-      this.publish();
     } else {
       if (this.host && this.host !== id) return;
       if (p.type === 'busy') {

@@ -94,11 +94,18 @@
   gap: 0.5em;
   align-items: center;
   justify-content: space-between;
-  padding: 0.66em 0;
+  padding: 0.39em 0;
   font-size: 0.94em;
   border-top: 1px solid #fff2;
 }
+.seat img {
+  width: 1.9em;
+  height: 1.9em;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px #d6b47680;
+}
 .seat span {
+  margin-right: auto;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -321,10 +328,22 @@
   font-size: 0.9em;
 }
 #feed div {
+  display: flex;
+  align-items: center;
+  gap: 0.65em;
   background: #081625d6;
   color: #ffe0b0;
   border-right: 2px solid #d6b875;
   padding: 0.5em 1em;
+}
+#feed img {
+  width: 1.9em;
+  height: 1.9em;
+  border: 1px solid #66dff6;
+  border-radius: 2px;
+}
+#feed .foe {
+  border-color: #ff8676;
 }
 .hud {
   bottom: 1.5vh;

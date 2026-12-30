@@ -57,12 +57,44 @@ async function solo() {
   try {
     await page.goto(url);
     await page.waitForSelector('#loader', { state: 'hidden' });
-    await page.click('[data-hero=lancelot]');
+    const portraits = await page
+      .locator('[data-hero] img')
+      .evaluateAll((images) => images.map((img) => img.src));
+    assert.equal(new Set(portraits).size, 5);
+    assert(portraits.every((url) => url.endsWith('.webp') && !url.startsWith('data:')));
+    const skills = new Set();
+    for (const name of ['Lancelot', 'Azura', 'Masamune', 'Efrigid', 'Fee']) {
+      const id = name.toLowerCase();
+      await page.click('[data-hero=' + id + ']');
+      assert.equal(await page.locator('h1').textContent(), name);
+      await page.waitForFunction(() =>
+        [...document.querySelectorAll('.portrait img')].every((img) => img.naturalWidth > 0),
+      );
+      for (const label of await page
+        .locator('#heroInfo .ability')
+        .evaluateAll((items) => items.map((b) => b.getAttribute('aria-label'))))
+        skills.add(label);
+      await page.waitForTimeout(650);
+      await snap(page, id === 'fee' ? 'select' : id);
+    }
+    assert.equal(skills.size, 20);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.click('[data-hero=masamune]');
+    await page.waitForTimeout(550);
+    await snap(page, 'mobile');
+    for (const button of await page.locator('[data-hero]').all()) {
+      const rect = await button.boundingBox();
+      assert(rect && rect.x >= 0 && rect.x + rect.width <= 390);
+    }
+    await page.setViewportSize({ width: 1366, height: 768 });
     await page.click('[data-hero=fee]');
-    await page.waitForTimeout(700);
-    await snap(page, 'select');
+    console.log('five painted portraits, twenty skills and mobile selector passed');
     await page.click('[data-do=play]');
     await page.waitForSelector('.hud');
+    const team = await page
+      .locator('.teamBar img, .identity img')
+      .evaluateAll((imgs) => imgs.map((img) => img.src));
+    assert.deepEqual(new Set(team), new Set(portraits));
     const map = await page.locator('#mini').boundingBox();
     assert(map);
     await page.mouse.click(map.x + map.width * 0.5, map.y + map.height * 0.5, { button: 'right' });
@@ -108,7 +140,7 @@ async function multiplayer(mode) {
         });
         await page.goto(url);
         await page.waitForSelector('#loader', { state: 'hidden' });
-        if (i) await page.click('[data-hero=lancelot]');
+        await page.click(i ? '[data-hero=azura]' : '[data-hero=efrigid]');
         await page.click('[data-do=rooms]');
         await page.click('#' + mode);
         await page.fill('#player', i ? 'Knight' : 'Ranger');
@@ -123,6 +155,13 @@ async function multiplayer(mode) {
     await host.waitForSelector('.seat:has-text("Knight")');
     await guest.click('#swap');
     await host.waitForSelector('.teams section:first-child .seat:has-text("Knight")');
+    assert.equal(await host.locator('.seat img').count(), 10);
+    for (const section of await host.locator('.teams section').all()) {
+      const srcs = await section
+        .locator('img')
+        .evaluateAll((images) => images.map((img) => img.src));
+      assert.equal(new Set(srcs).size, 5);
+    }
     await snap(host, 'room');
     await guest.click('#swap');
     await host.waitForSelector('.teams section:last-child .seat:has-text("Knight")');
@@ -143,6 +182,8 @@ async function multiplayer(mode) {
       await page.keyboard.down('Tab');
       const rows = await page.locator('#board .stat:not(.heading)').count();
       assert.equal(rows, 10);
+      assert.equal(await page.locator('#board .stat img').count(), 10);
+      if (page === guest) await snap(page, 'scores');
       await page.keyboard.up('Tab');
     }
     console.log(mode, 'both clients advanced past a checksum, inputs accepted');

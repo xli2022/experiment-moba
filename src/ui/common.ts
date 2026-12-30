@@ -23,11 +23,20 @@ export function notice(msg: string) {
   clearTimeout(noticeTimer);
   noticeTimer = window.setTimeout(() => (box.hidden = true), 2850);
 }
+// Each sprite sheet has four columns, one row per hero.
+const skillRows: Record<HeroId, [sheet: 'base' | 'extra', offset: number]> = {
+  fee: ['base', 0],
+  lancelot: ['base', 100],
+  azura: ['extra', 0],
+  masamune: ['extra', 50],
+  efrigid: ['extra', 100],
+};
 export function skillBar(id: HeroId) {
+  const [sheet, offset] = skillRows[id];
   return heroes[id].skills
     .map(
       (s, i) =>
-        `<button aria-label="${keys[i]} · ${s.name}" data-skill="${i}" class="ability" style="--sx:${(i * 100) / 3}%;--sy:${heroes[id].kit === 'archer' ? 0 : 100}%"><i></i><span></span><kbd>${keys[i]}</kbd></button>`,
+        `<button aria-label="${keys[i]} · ${s.name}" data-skill="${i}" class="ability ${sheet}" style="--sx:${(i * 100) / 3}%;--sy:${offset}%"><i></i><span></span><kbd>${keys[i]}</kbd></button>`,
     )
     .join('');
 }

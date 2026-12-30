@@ -23,9 +23,24 @@ export const botNames = [
 export function lineup(): Seat[] {
   return botNames.map((name, i) => ({ name, hero: heroIds[(i % 5) % heroIds.length], bot: true }));
 }
+// Leave human picks alone. Keep bots on their usual hero where possible,
+// then fill any gaps in the team with heroes nobody has taken yet.
+export function fillBots(seats: Seat[]) {
+  for (const start of [0, 5]) {
+    const team = seats.slice(start, start + 5);
+    const available = new Set(heroIds);
+    for (const seat of team) if (!seat.bot) available.delete(seat.hero);
+    const gaps = team.filter((seat) => seat.bot && !available.delete(seat.hero));
+    const choices = [...available];
+    gaps.forEach((seat, i) => {
+      seat.hero = choices[i] ?? seat.hero;
+    });
+  }
+}
 export function solo(hero: HeroId) {
   const seats = lineup();
   seats[0] = { name: 'You', hero, bot: false };
+  fillBots(seats);
   return seats;
 }
 export type Command =
