@@ -1,6 +1,16 @@
 # Veilfall
 
+**[Play Veilfall on GitHub Pages](https://xli2022.github.io/experiment-moba/)**
+
 A playable 5v5 browser MOBA built with TypeScript, Three.js and Vite. Fee is a ranged archer and Lancelot is a melee knight. The two animated models can repeat on either team. Minions, towers and Cores are procedural stand-ins.
+
+## Play with friends
+
+1. Everyone opens the game link, chooses a hero and selects **Multiplayer → Online**.
+2. One player selects **Create room** and shares the six-character code. Everyone else enters that code and selects **Join**.
+3. Check the teams, switch sides if needed, then have the host select **Start match**. Bots fill the remaining seats. Keep the host tab open throughout the match.
+
+Refresh all tabs if a new build was deployed while the game was open.
 
 ## Run locally
 
@@ -12,6 +22,12 @@ npm run dev
 ```
 
 Open [the local game](http://127.0.0.1:5174/) or the port printed by Vite. Use a WebGL 2 browser. All models, fonts, art and gameplay code load from your game server. Solo and local tabs work offline after installation. Use `npm run build` for a static site in `dist/` and `npm run preview` to test that build. Serve the files over HTTP or HTTPS.
+
+## Deployment
+
+The [Pages workflow](.github/workflows/deploy.yml) runs on pushes to `master` and can also be [started manually](https://github.com/xli2022/experiment-moba/actions/workflows/deploy.yml). It installs locked dependencies, runs the simulation and networking tests, checks types and builds the game. Only `dist/` goes into the Pages artifact. Keep **Settings → Pages → Source** set to **GitHub Actions**.
+
+The workflow reads the site prefix from GitHub Pages. Local builds and previews default to `/experiment-moba/`. Set `BASE_PATH=/` for a root deployment, using the same value for build and preview. The development server stays at `/`.
 
 ## First match
 
