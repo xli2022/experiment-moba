@@ -10,8 +10,8 @@
     <link rel="icon" href="/experiment-moba/crest.svg" />
     <link rel="preload" href="/experiment-moba/overlook.png" as="image" />
     <title>Pridefall</title>
-    <script type="module" crossorigin src="/experiment-moba/assets/index-BoAWx_fi.js"></script>
-    <link rel="stylesheet" crossorigin href="/experiment-moba/assets/index-CfWCRscL.css">
+    <script type="module" crossorigin src="/experiment-moba/assets/index-DOMTLFmM.js"></script>
+    <link rel="stylesheet" crossorigin href="/experiment-moba/assets/index-CtsJTwRs.css">
   </head>
   <body>
     <div id="app">
@@ -24,6 +24,16 @@
       <div id="loader">
         <img src="/experiment-moba/crest.svg" alt="" /><span>PRIDEFALL</span><small>Loading heroes…</small>
       </div>
+      <section id="intro" aria-label="Pridefall opening cinematic">
+        <video src="/experiment-moba/assets/intro-DuOoceI9.mp4" playsinline preload="auto"></video>
+        <button id="startIntro" class="gold" hidden>Play intro</button>
+        <div class="introControls">
+          <button id="introSound" aria-label="Toggle intro sound"></button>
+          <button id="skipIntro" title="Skip intro (Esc)">
+            Skip <span aria-hidden="true">»</span>
+          </button>
+        </div>
+      </section>
     </div>
   </body>
 </html>
