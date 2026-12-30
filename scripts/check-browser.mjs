@@ -58,15 +58,25 @@ async function solo() {
     await page.goto(url);
     await page.waitForSelector('#loader', { state: 'hidden' });
     assert.equal(await page.title(), 'Pridefall');
-    await page.click('#mapPreview');
-    assert.equal(await page.locator('.mapPanel h2').textContent(), 'Pridefall Kingdom');
-    assert.equal(await page.locator('.atlas .territory circle:first-child').count(), 12);
-    for (const lane of [0, 2, 1]) {
-      await page.click('[data-lane="' + lane + '"]');
-      assert.equal(await page.locator('.atlas .lane' + lane + '.lit').count(), 1);
-    }
-    await snap(page, 'map');
-    await page.keyboard.press('Escape');
+    const checkRoster = async () => {
+      const positions = await page.locator('footer [data-hero]').evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const { x, y, width, height } = button.getBoundingClientRect();
+          return { x: x + width / 2, y: y + height / 2 };
+        }),
+      );
+      assert.equal(positions.length, 5);
+      assert(
+        positions.every(
+          (p, i) =>
+            p.y > page.viewportSize().height * 0.78 &&
+            Math.abs(p.y - positions[0].y) < 1 &&
+            (i === 0 || p.x > positions[i - 1].x),
+        ),
+      );
+      assert.equal(await page.locator('footer .actions button').count(), 2);
+    };
+    await checkRoster();
     const portraits = await page
       .locator('[data-hero] img')
       .evaluateAll((images) => images.map((img) => img.src));
@@ -92,9 +102,7 @@ async function solo() {
     await page.click('[data-hero=masamune]');
     await page.waitForTimeout(550);
     await snap(page, 'mobile');
-    await page.click('#mapPreview');
-    await snap(page, 'mobile-map');
-    await page.click('.mapPanel .gold');
+    await checkRoster();
     for (const button of await page.locator('[data-hero]').all()) {
       const rect = await button.boundingBox();
       assert(rect && rect.x >= 0 && rect.x + rect.width <= 390);

@@ -1,6 +1,4 @@
 import { heroIds, heroes, type HeroId } from '../game/heroes';
-import { mapName } from '../game/map';
-import { chart, showMap } from './battleground';
 import { heroArt } from '../render/heroArt';
 import type { Gallery } from '../render/actors';
 import { el, skillBar, skillTip, tip } from './common';
@@ -22,22 +20,16 @@ export function selectScreen(gallery: Gallery) {
  <div id="heroInfo"></div>
  <div id="rotate" title="Drag to rotate hero"></div>
  <div class="rotateHint">${icon('rotate')}Drag to rotate</div>
- <div id="choices" role="group" aria-label="Select hero">${heroIds
+ <footer>
+ <div id="choices" role="group" aria-label="Select hero"><div class="chooseTitle">Select Hero</div>${heroIds
    .map(
      (id) =>
        `<button class="portrait ${id}" data-hero="${id}" aria-label="Select ${heroes[id].name}" title="${heroes[id].name}"><img src="${heroArt[id].portrait}" alt="${heroes[id].name}"><span aria-hidden="true"></span></button>`,
    )
    .join('')}</div>
- <footer>
- <button id="mapPreview" aria-label="Explore ${mapName}" title="Explore the lanes">
-   <span class="mapSeal">${chart(true)}</span>
-   <span><small>5v5 &nbsp; · &nbsp; Three lanes</small><strong>${mapName}</strong></span>
-   ${icon('back')}
- </button>
  <div class="actions"><button data-do="rooms" class="outlined">${icon('group')}Multiplayer</button>
  <button data-do="play" class="gold">${icon('swords')}Play vs AI</button></div>
  </footer>`;
-  el('#mapPreview').onclick = showMap;
   function choose(id: HeroId) {
     tip.hidden = true;
     gallery.select(id);

@@ -1,76 +1,3 @@
-/* Pridefall's map seal and the lane chart share their artwork. */
-#mapPreview {
-  gap: 0.95em;
-  font-size: min(1.45vw, 2.35vh);
-  text-align: left;
-}
-.mapSeal {
-  flex: none;
-  width: min(5vw, 8.1vh);
-  aspect-ratio: 1;
-  display: grid;
-  place-items: center;
-  position: relative;
-  background: linear-gradient(145deg, #fff2b6, #936939 46%, #ebc683);
-  border-radius: 50%;
-  box-shadow: 0 2px 12px #0009;
-}
-.mapSeal:before {
-  content: '';
-  width: 77%;
-  height: 77%;
-  background: #be9859;
-  transform: rotate(45deg);
-  position: absolute;
-}
-.chart {
-  width: 100%;
-  display: block;
-  overflow: hidden;
-}
-.mapSeal .chart {
-  position: relative;
-  width: 94%;
-  padding: 3%;
-  background: #0f3535;
-  border: 2px solid #061824;
-  border-radius: 50%;
-}
-.mapSeal .lane {
-  stroke: #e6c889;
-  stroke-width: 5;
-}
-.mapSeal .territory circle:first-child {
-  r: 4px;
-}
-#mapPreview strong {
-  display: block;
-  color: #fae7ba;
-  font: 600 1em var(--display);
-  letter-spacing: 0.015em;
-}
-#mapPreview small {
-  display: block;
-  text-transform: uppercase;
-  font:
-    700 0.55em Manrope,
-    sans-serif;
-  color: #93d6ca;
-  letter-spacing: 0.21em;
-  margin-bottom: 0.36em;
-}
-#mapPreview .icon {
-  width: 1em;
-  transform: rotate(180deg);
-  color: #d9bc7c;
-  transition: translate 0.2s;
-}
-#mapPreview:hover .icon {
-  translate: 4px;
-}
-.mapPanel {
-  width: min(710px, 94vw);
-}
 .overline {
   justify-content: center;
   font-size: 0.73em;
@@ -88,86 +15,6 @@
 .overline:after {
   transform: scaleX(-1);
 }
-.atlas {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  align-items: center;
-  gap: 2em;
-  margin: 1.7em 0;
-}
-.parchment {
-  position: relative;
-  background: #041420;
-  padding: 6px;
-  border: 1px solid #caa663;
-  box-shadow:
-    0 0 0 3px #061221,
-    0 0 0 4px #bfa05d69;
-}
-.chart .lane {
-  stroke: #948460;
-  transition: stroke 0.22s;
-}
-.chart .lit {
-  stroke-width: 3.3;
-  stroke: #f8d282;
-  filter: drop-shadow(0 0 1.5px #f5b147);
-}
-.azure {
-  color: #7fe4ff;
-  fill: #399ce0;
-}
-.ember {
-  color: #ff9280;
-  fill: #ec553f;
-}
-.routeGuide {
-  text-align: left;
-}
-.lanes,
-.legend {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.45em;
-  align-items: center;
-}
-.lanes button {
-  flex: 1;
-  border-bottom: 1px solid #697a7b;
-  font-weight: 700;
-  color: #d1dcdf;
-  padding: 0.56em 0.3em;
-}
-.lanes [aria-pressed='true'] {
-  background: linear-gradient(transparent, #d0a96226);
-  color: var(--gold);
-  border-color: var(--gold);
-}
-#laneTip {
-  line-height: 1.6;
-  margin-top: 1.1em;
-  min-height: 4.8em;
-  color: #fff4d4;
-}
-.legend {
-  justify-content: flex-start;
-  gap: 1.6em;
-  font-weight: 700;
-}
-.legend span {
-  display: flex;
-  align-items: center;
-  gap: 0.6em;
-}
-.legend span:before {
-  content: '';
-  width: 0.65em;
-  height: 0.65em;
-  transform: rotate(45deg);
-  background: currentColor;
-  border: 1px solid #ffefb4;
-}
-
 /* Faceted brass edging and a glowing gem under the selected hero. */
 footer {
   left: 0;
@@ -395,13 +242,6 @@ footer:after {
   footer {
     padding-inline: 3.6vw;
   }
-  #mapPreview .icon,
-  #mapPreview > span:not(.mapSeal) {
-    display: none;
-  }
-  #mapPreview .mapSeal {
-    width: min(10vw, 6vh);
-  }
   footer .actions {
     gap: 1.65vw;
   }
@@ -417,24 +257,6 @@ footer:after {
   .actions .gold:after,
   .actions .outlined:after {
     inset: 3px;
-  }
-  .atlas {
-    grid-template-columns: 1fr;
-    gap: 0.7em;
-    margin: 1em 0;
-  }
-  .parchment {
-    width: min(55vw, 33vh);
-    margin: auto;
-  }
-  .routeGuide {
-    text-align: center;
-  }
-  .legend {
-    justify-content: center;
-  }
-  #laneTip {
-    min-height: auto;
   }
 }
 @media (max-aspect-ratio: 1/1) {

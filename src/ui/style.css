@@ -149,7 +149,7 @@ p {
 }
 #shadow {
   position: absolute;
-  left: 63%;
+  left: 60.8%;
   top: 74%;
   width: 34vh;
   height: 6vh;
@@ -275,10 +275,10 @@ nav i,
 }
 #heroInfo {
   position: absolute;
-  left: calc(var(--edge) + var(--insignia) + min(4.2vw, 7vh));
+  left: calc(var(--edge) + 1.35vw);
   top: 47.5%;
   transform: translateY(-50%);
-  width: min(29.4vw, 46vh);
+  width: min(34vw, 48vh);
   text-shadow: 0 2px 8px #01161a;
 }
 article {
@@ -461,7 +461,7 @@ kbd {
   display: flex;
   align-items: center;
   position: absolute;
-  left: 63%;
+  left: 60.8%;
   top: 79.85%;
   transform: translateX(-50%);
   gap: 0.48em;
@@ -506,21 +506,14 @@ footer:after {
 #choices {
   display: flex;
   align-items: center;
-  flex-direction: column;
-  position: absolute;
-  left: var(--edge);
-  top: 48%;
-  width: var(--insignia);
-  transform: translateY(-50%);
-  gap: min(1.45vw, 2.4vh);
+  gap: min(1.55vw, 2.6vh);
 }
-#choices:before {
-  content: '';
-  position: absolute;
-  z-index: -1;
-  inset: -5vh auto;
-  width: 1px;
-  background: linear-gradient(transparent, #c69a53 16% 84%, transparent);
+.chooseTitle {
+  font: 600 min(1.45vw, 2.26vh) var(--display);
+  color: #f8e8c9;
+  letter-spacing: 0.045em;
+  white-space: nowrap;
+  margin-right: 0.45em;
 }
 .portrait {
   position: relative;
@@ -581,19 +574,6 @@ footer:after {
     100% 100%,
     0 100%
   );
-}
-.portrait[aria-pressed='true']:after {
-  content: '';
-  width: 12%;
-  aspect-ratio: 1;
-  background: var(--accent);
-  position: absolute;
-  left: 122%;
-  transform: rotate(45deg);
-  box-shadow:
-    0 0 0 2px #0e2632,
-    0 0 0 3px #e0b164,
-    0 0 12px var(--accent);
 }
 .actions {
   display: flex;
@@ -768,6 +748,9 @@ h2 {
   font-size: clamp(13px, 1.72vh, 20px);
 }
 @media (max-aspect-ratio: 6/5) {
+  .chooseTitle {
+    display: none;
+  }
   #heroInfo {
     width: 31vw;
   }
@@ -881,29 +864,20 @@ h2 {
     height: 54%;
   }
   footer {
-    height: 11%;
-    padding: 1vh 0;
-    gap: 2.4vw;
+    height: 21%;
+    padding: 1.4vh 0 1.6vh;
+    flex-direction: column;
+    gap: 1.9vh;
+    justify-content: center;
   }
   #choices {
-    left: 50%;
-    top: 83.5%;
-    transform: translate(-50%, -50%);
-    flex-direction: row;
-    width: auto;
-    gap: 3.8vw;
-  }
-  #choices:before {
-    display: none;
+    gap: 4.2vw;
   }
   .portrait {
     height: min(6.4vh, 12.7vw);
   }
-  .portrait[aria-pressed='true']:after {
-    display: none;
-  }
   .actions {
-    flex: 1;
+    width: 100%;
     gap: 3vw;
   }
   .actions button {

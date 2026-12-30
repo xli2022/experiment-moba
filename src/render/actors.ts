@@ -132,7 +132,7 @@ export class Gallery {
     const ratio = innerWidth / innerHeight;
     const mobile = ratio < 0.89;
     const height = mobile ? 4.68 : 2.98;
-    const x = mobile ? 0.636 : 0.63,
+    const x = mobile ? 0.636 : 0.608,
       y = mobile ? 0.585 : 0.748;
     const cam = this.camera;
     cam.left = -height * ratio * x;
