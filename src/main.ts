@@ -8,6 +8,7 @@ import './ui/kingdom.css';
 import * as T from 'three';
 import { loadHeroes, Gallery } from './render/actors';
 import { selectScreen } from './ui/select';
+import { playIntro } from './ui/intro';
 import { el, modal, controls, dismiss, fullscreen } from './ui/common';
 import { cue, muted, toggleSound, unlock } from './ui/sound';
 import { icon } from './ui/icons';
@@ -19,6 +20,7 @@ import { heroIds } from './game/heroes';
 import type { Lockstep } from './net/lockstep';
 
 async function init() {
+  const intro = playIntro();
   const renderer = new T.WebGLRenderer({
     canvas: el<HTMLCanvasElement>('#view'),
     antialias: true,
@@ -27,6 +29,7 @@ async function init() {
   await loadHeroes((loaded, total) => {
     el('#loader small').textContent = `Loading heroes… ${loaded} / ${total}`;
   });
+  await intro;
   const gallery = new Gallery(renderer);
   const choose = selectScreen(gallery);
   let session: Session | undefined;

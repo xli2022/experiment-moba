@@ -41,6 +41,8 @@ The workflow reads the site prefix from GitHub Pages. Local builds and previews 
 
 ## First match
 
+The five-second [opening video](assets/intro.mp4) plays once per page load while the heroes load. Use **Skip** or **Esc** to go straight to selection. If the browser blocks autoplay with sound, the video starts muted. You can enable its audio in the bottom corner.
+
 1. Choose a portrait. Drag the hero to rotate the model and hover a skill to read its effect. **Play vs AI** starts one human and nine bots.
 2. Follow the middle wave toward the river. Stay behind your minions. Click an enemy to chase and attack, or stand still to attack nearby enemies automatically.
 3. Help your minions take the outer and inner towers on one lane. That unlocks the enemy Core and adds a stronger siege unit to subsequent waves in that lane. Destroy the Core to win.

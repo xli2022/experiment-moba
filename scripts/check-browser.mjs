@@ -55,7 +55,14 @@ async function solo() {
   page.on('pageerror', (e) => errors.push(e.message));
   page.setDefaultTimeout(16000);
   try {
-    await page.goto(url);
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => {
+      const intro = document.querySelector('#intro video');
+      return intro?.videoWidth > 0 && !intro.paused && intro.currentTime > 0.25;
+    });
+    await snap(page, 'intro');
+    await page.click('#introSound');
+    await page.waitForSelector('#intro', { state: 'detached' });
     await page.waitForSelector('#loader', { state: 'hidden' });
     assert.equal(await page.title(), 'Pridefall');
     const checkRoster = async () => {
@@ -136,6 +143,11 @@ async function solo() {
     await page.keyboard.press('Escape');
     await page.click('[data-do=leave]');
     await page.click('[data-do=exit]');
+    assert.equal(
+      await page.locator('#intro').count(),
+      0,
+      'returning to selection does not replay intro',
+    );
     await page.click('[data-hero=lancelot]');
     await page.click('[data-do=play]');
     await page.waitForSelector('.hud');
@@ -161,7 +173,10 @@ async function multiplayer(mode) {
         page.on('console', (m) => {
           if (m.type() === 'error') console.log('console', m.text().slice(0, 190));
         });
-        await page.goto(url);
+        await page.goto(url, { waitUntil: 'domcontentloaded' });
+        if (i) await page.keyboard.press('Escape');
+        else await page.click('#skipIntro');
+        await page.waitForSelector('#intro', { state: 'detached' });
         await page.waitForSelector('#loader', { state: 'hidden' });
         await page.click(i ? '[data-hero=azura]' : '[data-hero=efrigid]');
         await page.click('[data-do=rooms]');

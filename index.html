@@ -22,6 +22,16 @@
       <div id="loader">
         <img src="/crest.svg" alt="" /><span>PRIDEFALL</span><small>Loading heroes…</small>
       </div>
+      <section id="intro" aria-label="Pridefall opening cinematic">
+        <video src="./assets/intro.mp4" playsinline preload="auto"></video>
+        <button id="startIntro" class="gold" hidden>Play intro</button>
+        <div class="introControls">
+          <button id="introSound" aria-label="Toggle intro sound"></button>
+          <button id="skipIntro" title="Skip intro (Esc)">
+            Skip <span aria-hidden="true">»</span>
+          </button>
+        </div>
+      </section>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
