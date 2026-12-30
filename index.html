@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"
+    />
+    <meta name="theme-color" content="#061618" />
+    <link rel="icon" href="/crest.svg" />
+    <link rel="preload" href="/overlook.png" as="image" />
+    <title>Veilfall · 5v5 Arena</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="view"></canvas>
+      <section id="selection"></section>
+      <section id="arena" hidden></section>
+      <div id="modal" hidden></div>
+      <div id="tip" hidden></div>
+      <div id="notice" role="status" hidden></div>
+      <div id="loader">
+        <img src="/crest.svg" alt="" /><span>VEILFALL</span><small>Loading heroes…</small>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

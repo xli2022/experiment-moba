@@ -1,0 +1,30 @@
+{
+  "name": "veilfall",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "test:browser": "npm run build && node scripts/check-browser.mjs",
+    "format": "prettier --write \"src/**/*.{css,ts}\" \"tests/**/*.ts\" \"scripts/*.mjs\" index.html vite.config.ts tsconfig.json"
+  },
+  "dependencies": {
+    "@fontsource/cinzel": "^5.2.0",
+    "@fontsource/manrope": "^5.2.0",
+    "three": "0.185.1",
+    "trystero": "0.25.3"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.2",
+    "@types/three": "^0.185.3",
+    "playwright-core": "^1.58.0",
+    "prettier": "^3.8.1",
+    "typescript": "^6.0.2",
+    "vite": "^8.2.0",
+    "vitest": "^4.1.11"
+  }
+}

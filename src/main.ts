@@ -1,0 +1,110 @@
+import '@fontsource/cinzel/latin-600.css';
+import '@fontsource/cinzel/latin-700.css';
+import '@fontsource/manrope/latin-500.css';
+import '@fontsource/manrope/latin-700.css';
+import './ui/style.css';
+import './ui/game.css';
+import * as T from 'three';
+import { loadHeroes, Gallery } from './render/actors';
+import { selectScreen } from './ui/select';
+import { el, modal, controls, dismiss, fullscreen } from './ui/common';
+import { cue, muted, toggleSound, unlock } from './ui/sound';
+import { icon } from './ui/icons';
+import { Session } from './ui/session';
+import { BattleView } from './render/battle';
+import { Lobby } from './ui/lobby';
+import { soloMatch } from './net/room';
+import { heroIds } from './game/heroes';
+import type { Lockstep } from './net/lockstep';
+
+async function init() {
+  const renderer = new T.WebGLRenderer({
+    canvas: el<HTMLCanvasElement>('#view'),
+    antialias: true,
+    alpha: true,
+  });
+  await loadHeroes();
+  const gallery = new Gallery(renderer);
+  const choose = selectScreen(gallery);
+  let session: Session | undefined;
+  let view: BattleView | undefined;
+  const lobby = new Lobby(play);
+  function play(match: Lockstep) {
+    dismiss();
+    el('#notice').hidden = true;
+    el('#selection').hidden = true;
+    view ??= new BattleView(renderer);
+    session = new Session(match, view, gallery.portraits, quit);
+  }
+  function quit() {
+    session?.destroy();
+    session = undefined;
+    lobby.close();
+    el('#selection').hidden = false;
+  }
+  window.addEventListener('pagehide', () => lobby.close());
+  function resize() {
+    renderer.setPixelRatio(Math.min(1.75, devicePixelRatio));
+    renderer.setSize(innerWidth, innerHeight, false);
+    if (session) view?.resize();
+  }
+  window.addEventListener('resize', resize);
+  resize();
+  let last = performance.now();
+  function draw(now: number) {
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    if (session) session.draw(now, dt);
+    else gallery.draw(dt);
+  }
+  renderer.setAnimationLoop(draw);
+  el('#loader').hidden = true;
+  document.addEventListener('pointerdown', unlock);
+  document.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest('button');
+    if (b) cue('click');
+    const action = e.target === modal ? 'close' : b?.dataset.do;
+    if (!action) return;
+    if (session && action !== 'sound' && action !== 'fullscreen') {
+      session.action(action);
+      return;
+    }
+    switch (action) {
+      case 'sound':
+        toggleSound();
+        document
+          .querySelectorAll('.sound')
+          .forEach((n) => (n.innerHTML = icon(muted ? 'mute' : 'sound')));
+        break;
+      case 'controls':
+        controls();
+        break;
+      case 'fullscreen':
+        fullscreen();
+        break;
+      case 'close':
+        lobby.close();
+        break;
+      case 'rooms':
+        lobby.open(gallery.selected);
+        break;
+      case 'play':
+        play(soloMatch(gallery.selected));
+        break;
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (session) return;
+    if (e.key === 'Escape') lobby.close();
+    else if (modal.hidden && e.key.startsWith('Arrow')) {
+      const direction = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1;
+      choose(
+        heroIds[(heroIds.indexOf(gallery.selected) + direction + heroIds.length) % heroIds.length],
+      );
+    }
+  });
+}
+init().catch((error) => {
+  console.error(error);
+  el('#loader small').textContent = 'Could not load the game. Check WebGL and refresh.';
+});

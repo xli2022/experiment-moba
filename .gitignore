@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.checks/
+*.log
+.env
+.env.*
+
+# Publish the playable GLBs and keep Blender projects and backups local.
+*.blend
+*.blend[0-9]*
