@@ -5,13 +5,13 @@ on:
     branches: [master]
   workflow_dispatch:
 
-concurrency:
-  group: pages
-  cancel-in-progress: false
-
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Supersede stale builds, but let an active Pages publish finish.
+    concurrency:
+      group: pages
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
       pages: read
@@ -43,7 +43,10 @@ jobs:
 
   deploy:
     needs: build
-    runs-on: ubuntu-latest
+    concurrency:
+      group: pages-publish
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04-arm
     permissions:
       pages: write
       id-token: write
