@@ -4,6 +4,7 @@ import '@fontsource/manrope/latin-500.css';
 import '@fontsource/manrope/latin-700.css';
 import './ui/style.css';
 import './ui/game.css';
+import './ui/kingdom.css';
 import * as T from 'three';
 import { loadHeroes, Gallery } from './render/actors';
 import { selectScreen } from './ui/select';

@@ -2,7 +2,7 @@ import { Game, Unit, bounty, MP, RECALL } from '../game/game';
 import { STEP, HZ } from '../game/commands';
 import { gear, heroes, keys } from '../game/heroes';
 import { heroArt } from '../render/heroArt';
-import { clamp, pt } from '../game/map';
+import { clamp, pt, mapName } from '../game/map';
 import type { Lockstep } from '../net/lockstep';
 import type { BattleView } from '../render/battle';
 import { dialog, el, skillBar, tip, modal, skillTip, notice, dismiss, controls } from './common';
@@ -49,7 +49,7 @@ export class Session {
     const p = this.hero;
     arena.hidden = false;
     arena.innerHTML = `<canvas id="fx"></canvas>
-    <div class="score"><b id="friendly">0</b>${icon('swords')}<b id="enemy">0</b><time id="time">00:00</time><div class="coreBar"><i id="ourCore"></i><i id="theirCore"></i></div></div>
+    <div class="score"><b id="friendly">0</b><img class="battleCrest" src="${import.meta.env.BASE_URL}crest.svg" alt=""><b id="enemy">0</b><time id="time">00:00</time><div class="coreBar"><i id="ourCore"></i><i id="theirCore"></i></div></div>
     <div class="utilities"><button data-do="scoreboard" class="plain" title="Scoreboard (Tab)" aria-label="Scoreboard">${icon('list')}</button><button class="plain sound" data-do="sound" aria-label="Toggle sound">${icon(muted ? 'mute' : 'sound')}</button><button data-do="pause" class="plain" title="Menu (Esc)" aria-label="Match menu">${icon('pause')}</button></div>
     <div class="teamBar">${this.g.heroes
       .filter((a) => a.team === p.team && a !== p)
@@ -59,7 +59,7 @@ export class Session {
       )
       .join('')}</div>
     <div id="feed"></div>
-    <div id="objective">${instructions}</div><div id="status" hidden></div>
+    <div id="objective"><strong>${mapName}</strong>${instructions}</div><div id="status" hidden></div>
     <div class="hud">
      <button class="identity" data-do="follow" title="Center camera (Space)"><img src="${heroArt[p.hero].portrait}" alt="${heroes[p.hero].name}"><b id="level">1</b></button>
      <div class="vitals"><div><strong>${heroes[p.hero].name}</strong><span id="kda"></span></div>
@@ -70,7 +70,7 @@ export class Session {
      <div class="skills">${skillBar(p.hero)}<button class="ability recall" title="Recall to base (B)" aria-label="Recall" data-do="recall">${icon('home')}<kbd>B</kbd></button></div>
      <button class="shopOpen" data-do="shop" title="Item shop (P)"><span>${icon('coin')}<b id="gold"></b></span>Shop <kbd>P</kbd></button>
     </div>
-    <canvas width="360" height="360" id="mini" aria-label="Minimap"></canvas>
+    <canvas width="360" height="360" id="mini" aria-label="${mapName} minimap" title="${mapName}"></canvas>
     <button id="recenter" class="outlined" data-do="follow" hidden>Follow hero</button>
     <div id="board" hidden></div>`;
     this.inputButtons = Array.from(arena.querySelectorAll<HTMLButtonElement>('[data-skill]'));
@@ -279,7 +279,7 @@ export class Session {
     this.stopInput();
     this.state = 'menu';
     dialog(
-      `<h2>${this.solo ? 'Paused' : 'Match menu'}</h2><p>${this.solo ? instructions : 'The online match keeps running.'}</p>
+      `<div class="overline">${mapName}</div><h2>${this.solo ? 'Paused' : 'Match menu'}</h2><p>${this.solo ? instructions : 'The online match keeps running.'}</p>
    <button data-do="close" class="gold">Resume</button>
    <button data-do="controls" class="outlined">Controls</button>
    <button data-do="fullscreen" class="outlined">Fullscreen</button>
@@ -474,7 +474,7 @@ export class Session {
     const g = this.g,
       p = this.hero;
     const result = this.match.error ? 'Match ended' : g.winner === p.team ? 'Victory' : 'Defeat';
-    dialog(`<h2>${result}</h2><p>${this.match.error || 'The ' + (g.winner === 0 ? 'Ember' : 'Azure') + ' Core has fallen.'}</p>
+    dialog(`<div class="overline">${mapName}</div><h2>${result}</h2><p>${this.match.error || 'The ' + (g.winner === 0 ? 'Ember' : 'Azure') + ' Core has fallen.'}</p>
     <p>${clock(g.tick)} &nbsp; · &nbsp; ${heroes[p.hero].name} &nbsp; · &nbsp; Level ${p.level}</p>
     <div class="rows"><div>Kills / Deaths / Assists <b>${p.kills} / ${p.deaths} / ${p.assists}</b></div><div>Minion kills <b>${p.cs}</b></div></div>
     <button class="gold" data-do="exit">Hero select</button>`);

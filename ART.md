@@ -1,4 +1,4 @@
-# Veilfall art
+# Pridefall art
 
 Each [hero folder](assets/heroes/) contains the supplied hand-painted `portrait.webp` and animated GLB. The game uses the portrait files directly. The built-in imagegen tool generated the landscape and two ability sheets using the prompts below.
 

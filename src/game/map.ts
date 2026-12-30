@@ -1,4 +1,5 @@
 // One world unit = 100 integer simulation units. World +z points south.
+export const mapName = 'Pridefall Kingdom';
 export interface Point {
   x: number;
   z: number;

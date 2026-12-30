@@ -1,3 +1,4 @@
+import { mapName } from '../game/map';
 import type { HeroId } from '../game/heroes';
 import { heroes } from '../game/heroes';
 import { heroArt } from '../render/heroArt';
@@ -21,7 +22,7 @@ export class Lobby {
   }
   open(hero: HeroId) {
     dialog(
-      `<h2>Multiplayer</h2>
+      `<div class="overline">${mapName}</div><h2>Multiplayer</h2>
    <p>Playing as <b>${heroes[hero].name}</b> &nbsp;·&nbsp; 5v5 with bot fill</p>
    <div class="modes"><button id="online">Online</button><button id="tabs">Local tabs</button></div>
    <p id="hint"></p>
@@ -110,7 +111,7 @@ export class Lobby {
         .join('');
     const otherFull = roster.every((s, i) => i < 5 === room.slot < 5 || !s.bot);
     dialog(
-      `<h2>Match room</h2>
+      `<div class="overline">${mapName}</div><h2>Match room</h2>
    <p>${room.link.mode === 'tabs' ? 'Local tabs' : 'Online'} &nbsp;·&nbsp; Share this code to invite players</p>
    <button class="roomCode" title="Copy code" id="copy">${room.code} ${icon('copy')}</button>
    <div class="teams"><section><h3>Azure</h3>${team(0)}</section><section><h3>Ember</h3>${team(1)}</section></div>

@@ -1,8 +1,8 @@
-# Veilfall
+# Pridefall
 
-**[Play Veilfall on GitHub Pages](https://xli2022.github.io/experiment-moba/)**
+**[Play Pridefall on GitHub Pages](https://xli2022.github.io/experiment-moba/)**
 
-A playable 5v5 browser MOBA built with TypeScript, Three.js and Vite. All five heroes have animated models, hand-painted portraits and four abilities. Bots pick heroes missing from your team. Friends can still choose the same hero. Minions, towers and Cores are procedural stand-ins.
+Pridefall is a 5v5 browser MOBA built with TypeScript, Three.js and Vite. Select **Pridefall Kingdom** on the hero screen to explore the lanes and towers before a match. All five heroes have animated models, hand-painted portraits and four abilities. Bots pick heroes missing from your team. Friends can still choose the same hero. Minions, towers and Cores are procedural stand-ins.
 
 | Hero | Role | Play style |
 | --- | --- | --- |

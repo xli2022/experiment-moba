@@ -131,9 +131,9 @@ export class Gallery {
     a.mixer.update(dt);
     const ratio = innerWidth / innerHeight;
     const mobile = ratio < 0.89;
-    const height = mobile ? 4.36 : 2.94;
-    const x = mobile ? 0.6 : 0.605,
-      y = mobile ? 0.578 : 0.748;
+    const height = mobile ? 4.68 : 2.98;
+    const x = mobile ? 0.636 : 0.63,
+      y = mobile ? 0.585 : 0.748;
     const cam = this.camera;
     cam.left = -height * ratio * x;
     cam.right = height * ratio * (1 - x);
