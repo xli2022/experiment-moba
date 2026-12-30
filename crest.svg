@@ -1,5 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 76 68" fill="url(#gold)">
-<defs><linearGradient id="gold" x2=".1" y2="1"><stop stop-color="#fff5c3"/><stop offset=".5" stop-color="#eec97d"/><stop offset="1" stop-color="#bd8640"/></linearGradient></defs>
-<path d="M0 5 26 15 38 44 50 15 76 5 66 17 55 21 38 63 21 21 10 17Z"/>
-<path d="m9 22 11 4 9 22-16-18 10 5zM67 22l-11 4-9 22 16-18-10 5zM38 1l6.8 14L38 32l-6.8-17z"/>
-<path fill="#224648" d="m38 9 3 6-3 9-3-9z"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 108">
+  <defs>
+    <linearGradient id="brass" x2="0" y2="1">
+      <stop stop-color="#fff7c1"/><stop offset=".5" stop-color="#edbf67"/><stop offset="1" stop-color="#b66e2a"/>
+    </linearGradient>
+    <g id="mane">
+      <path d="M50 23 27 26 9 18 12 35 2 54 12 51 11 75 21 69 31 90 36 81 50 105Z" fill="#092132"/>
+      <path fill="url(#brass)" d="M44 24 26 28 9 18 13 36 1 57 14 51 10 78 23 68 34 93 37 77 29 65 22 52 18 62 20 44 9 49 22 34 18 28 27 32Z"/>
+      <path fill="#fff1b2" d="M48 25 27 34 20 43 28 41 36 53 44 50 39 59 29 63 34 74 48 68 48 64 40 60 45 56Z"/>
+      <path fill="#0c2c3b" d="M28 40 44 46 36 48Z"/>
+      <path fill="#e7ae52" d="M29 61 25 49 37 56Z"/>
+    </g>
+  </defs>
+  <use href="#mane"/><use href="#mane" transform="translate(100 0) scale(-1 1)"/>
+  <path fill="url(#brass)" d="M21 5 41 16 50 1 59 16 79 5 71 23 50 19 29 23Z"/>
+  <path fill="#fff6c4" d="M50 22 57 28 53 53 50 57 47 53 43 28Z"/>
+  <path fill="#e8b051" d="M50 71 62 75 50 94 38 75Z"/>
+  <path fill="#3cccbc" d="M50 8 53 14 50 17 47 14Z"/>
+</svg>
