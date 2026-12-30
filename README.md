@@ -35,6 +35,8 @@ Open [the local game](http://127.0.0.1:5174/) or the port printed by Vite. Use a
 
 The [Pages workflow](.github/workflows/deploy.yml) runs on pushes to `master` and can also be [started manually](https://github.com/xli2022/experiment-moba/actions/workflows/deploy.yml). It installs locked dependencies, runs the simulation and networking tests, checks types and builds the game. Only `dist/` goes into the Pages artifact. Keep **Settings → Pages → Source** set to **GitHub Actions**.
 
+Pushes use the lightweight `ubuntu-slim` runner. For a manual run you can also choose `ubuntu-latest` or `ubuntu-24.04-arm` if the default pool is busy. A new build supersedes an older build while an active Pages publish can finish.
+
 The workflow reads the site prefix from GitHub Pages. Local builds and previews default to `/experiment-moba/`. Set `BASE_PATH=/` for a root deployment, using the same value for build and preview. The development server stays at `/`.
 
 ## First match

@@ -4,14 +4,23 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: GitHub-hosted Linux runner for both jobs
+        type: choice
+        default: ubuntu-slim
+        options:
+          - ubuntu-slim
+          - ubuntu-latest
+          - ubuntu-24.04-arm
 
 jobs:
   build:
     # Supersede stale builds, but let an active Pages publish finish.
     concurrency:
-      group: pages
+      group: pages-build
       cancel-in-progress: true
-    runs-on: ubuntu-24.04-arm
+    runs-on: ${{ inputs.runner || 'ubuntu-slim' }}
     permissions:
       contents: read
       pages: read
@@ -46,7 +55,7 @@ jobs:
     concurrency:
       group: pages-publish
       cancel-in-progress: false
-    runs-on: ubuntu-24.04-arm
+    runs-on: ${{ inputs.runner || 'ubuntu-slim' }}
     permissions:
       pages: write
       id-token: write
