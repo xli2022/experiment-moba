@@ -1,0 +1,238 @@
+import type { InterleavedBufferAttribute } from 'three';
+import { expect, it } from 'vitest';
+import { HZ, solo } from '../src/game/commands';
+import { Game, type Missile, type MissileKind } from '../src/game/game';
+import { heroIds, type HeroId } from '../src/game/heroes';
+import { pt } from '../src/game/map';
+import { DashTrail, enchant, fields } from '../src/render/enchantments';
+import { capture, impact, phase, type Animation } from '../src/render/impacts';
+import { Radiance, world } from '../src/render/radiance';
+import { abilities, CombatSound, type SoundId } from '../src/ui/combatSound';
+import { regions } from '../src/ui/soundBank';
+import { projectile } from '../src/render/spellArt';
+
+function duel(hero: HeroId) {
+  const g = new Game(solo(hero));
+  for (const h of g.heroes) Object.assign(h, { bot: false, hold: true });
+  const player = g.heroes[0],
+    enemy = g.heroes[5];
+  Object.assign(player, {
+    x: 0,
+    z: 0,
+    level: 12,
+    ranks: [4, 3, 3, 2],
+    eCharges: 2,
+    focusStacks: 4,
+    focusTimer: 6 * HZ,
+  });
+  player.rebuild();
+  player.mana = player.resourceMax;
+  Object.assign(enemy, { x: 340, z: 0 });
+  return { g, player, enemy };
+}
+
+function vertices(f: Radiance) {
+  let total = 0;
+  for (const brush of [f.ink, f.light]) {
+    const mesh = brush.mesh,
+      count = mesh.geometry.drawRange.count;
+    const pos = mesh.geometry.getAttribute('position') as InterleavedBufferAttribute;
+    expect(mesh.visible).toBe(count > 0);
+    expect(count % 3).toBe(0);
+    expect(count).toBeLessThanOrEqual(pos.count);
+    expect(pos.data.array.subarray(0, count * pos.data.stride).every(Number.isFinite)).toBe(true);
+    total += count;
+  }
+  return total;
+}
+
+it.each(heroIds)('renders all four %s abilities without changing the match', (hero) => {
+  const f = new Radiance();
+  for (let index = 0; index < 4; index++) {
+    const { g, player, enemy } = duel(hero);
+    const trail = new DashTrail();
+    let active: Animation[] = [];
+    let drew = false;
+    const casts: boolean[] = [];
+    const audio = new CombatSound();
+    const cues: SoundId[] = [];
+    for (let tick = 0; tick < HZ; tick++) {
+      const command = { type: 'cast' as const, index, x: enemy.x, z: enemy.z };
+      g.step({ tick, orders: tick === 0 ? [{ slot: 0, command }] : [], leavers: [] });
+      const hash = g.checksum();
+      const seen = new Set(g.units.filter((u) => g.visible(player.team, u)).map((u) => u.id));
+      active = capture(active, g, player, seen);
+      audio.tick(g, player, active, player, (id, gain, pan, pitch, travel) => {
+        cues.push(id);
+        expect(gain).toBeGreaterThan(0);
+        expect(Math.abs(pan)).toBeLessThanOrEqual(1);
+        expect(pitch).toBeGreaterThan(0);
+        if (id === 'volley') expect(travel!.pan).toBeGreaterThan(pan);
+      });
+      const now = g.tick + 0.5;
+      f.begin();
+      fields(f, g, player, now, () => true);
+      if (hero === 'masamune') {
+        trail.update(player, g.tick, true);
+        trail.draw(f, world(player), now);
+      }
+      for (const e of active) {
+        if (e.start === g.tick && e.from === player.id && e.kind === 'cast') casts.push(e.landing);
+        impact(f, e, phase(e, now), now, world(e.b));
+      }
+      for (const m of g.missiles) projectile(f, m, now, 0.5);
+      for (const u of [player, enemy]) enchant(f, u, world(u), now, 0);
+      f.finish(now / HZ);
+      if (vertices(f) > 0) drew = true;
+      expect(g.checksum()).toBe(hash);
+    }
+    expect(casts).toEqual(hero === 'azura' && index === 0 ? [false, true] : [false]);
+    expect(drew).toBe(true);
+    expect(cues.filter((id) => id === abilities[hero][index])).toHaveLength(1);
+    if (hero === 'azura' && index === 0)
+      expect(cues.indexOf('flower')).toBeGreaterThan(cues.indexOf('note'));
+  }
+});
+
+it('hides unseen launches, shows a visible hit, and expires it without drawing', () => {
+  const { g, player, enemy } = duel('fee');
+  const shot = { from: enemy.id, to: player.id, a: pt(0, 2000), b: pt(0, 0), value: 6 };
+  g.effects = [
+    { ...shot, kind: 'attack' },
+    { ...shot, kind: 'hit', value: 90 },
+  ];
+  expect(capture([], g, player, new Set())).toHaveLength(0);
+  const visible = new Set([player.id]);
+  const active = capture([], g, player, visible);
+  expect(active.map((e) => e.kind)).toEqual(['hit']);
+  const audio = new CombatSound(),
+    cues: SoundId[] = [];
+  audio.tick(g, player, active, player, (id) => cues.push(id));
+  expect(cues).toEqual(['hurt']);
+  visible.add(enemy.id);
+  const [flight] = capture([], g, player, visible);
+  expect(phase(flight, g.tick + 3)).toBe(0.5);
+  expect(phase(flight, g.tick + 6)).toBe(1);
+  g.effects = [];
+  g.tick += HZ;
+  expect(capture(active, g, player, visible)).toHaveLength(0);
+});
+
+it('drops the dash trail the instant its caster disappears', () => {
+  const { player } = duel('masamune');
+  const trail = new DashTrail(),
+    f = new Radiance();
+  player.vx = 75;
+  for (const visible of [true, false]) {
+    trail.update(player, visible ? 1 : 2, visible);
+    f.begin();
+    trail.draw(f, world(player), 1.5);
+    f.finish(0);
+    expect(vertices(f) > 0).toBe(visible);
+  }
+});
+
+it('keeps stationary and moving missile geometry finite and clears both meshes on idle frames', () => {
+  const types: MissileKind[] = [
+    'hawk',
+    'crystalArrow',
+    'volley',
+    'beatDrop',
+    'encore',
+    'highNote',
+    'iceShard',
+    'iceShardShatter',
+    'glacialClaw',
+    'shuriken',
+  ];
+  const f = new Radiance();
+  for (const kind of types) {
+    for (const d of [0, 400]) {
+      const m: Missile = {
+        id: 1,
+        fromId: 1,
+        team: 1,
+        skillIndex: 0,
+        rank: 1,
+        kind,
+        a: pt(0, 0),
+        b: pt(0, d),
+        head: pt(0, d / 2),
+        speed: 1100,
+        radius: 90,
+        traveled: d / 2,
+        maxRange: d,
+        hit: new Set(),
+        groupId: 0,
+      };
+      f.begin();
+      projectile(f, m, 7.5, 0.5, true);
+      f.finish(0.375);
+      expect(vertices(f)).toBeGreaterThan(0);
+    }
+  }
+  f.begin();
+  f.finish(1);
+  expect(vertices(f)).toBe(0);
+});
+
+it('reserves a separate region for every skill with silence between adjacent sounds', () => {
+  const ids = Object.values(abilities).flat();
+  expect(new Set(ids).size).toBe(20);
+  for (const id of ids) expect(regions[id]).toBeDefined();
+  let end = 0;
+  for (const [start, length] of Object.values(regions)) {
+    expect(start).toBeGreaterThan(end);
+    expect(length).toBeGreaterThan(0);
+    end = start + length;
+  }
+});
+
+it.each(['interrupted', 'target in stasis'])('cancels the sword strike when %s', (reason) => {
+  const { g, player, enemy } = duel('lancelot');
+  const audio = new CombatSound();
+  const cues: SoundId[] = [];
+  const command = { type: 'cast' as const, index: 3, x: enemy.x, z: enemy.z };
+  for (let tick = 0; tick < HZ; tick++) {
+    if (tick === 2 && reason === 'target in stasis') enemy.stasis = HZ;
+    else if (tick === 2) {
+      player.casting = undefined;
+      player.stun = HZ;
+    }
+    g.step({ tick, orders: tick === 0 ? [{ slot: 0, command }] : [], leavers: [] });
+    audio.tick(g, player, capture([], g, player, new Set([player.id, enemy.id])), player, (id) =>
+      cues.push(id),
+    );
+  }
+  expect(cues).toContain('charge');
+  expect(cues).not.toContain('justice');
+});
+
+it('keeps High Note impacts distinct from echoes launched on the same tick', () => {
+  const { g, player, enemy } = duel('azura');
+  player.echoCount = 2;
+  const audio = new CombatSound();
+  const cues: SoundId[] = [];
+  const command = { type: 'cast' as const, index: 0, x: 455, z: 0 };
+  for (let tick = 0; tick < HZ; tick++) {
+    g.step({ tick, orders: tick === 0 ? [{ slot: 0, command }] : [], leavers: [] });
+    const effects = capture([], g, player, new Set([player.id, enemy.id]));
+    audio.tick(g, player, effects, player, (id) => cues.push(id));
+  }
+  expect(cues.filter((id) => id === 'note')).toHaveLength(2);
+  expect(cues.filter((id) => id === 'flower')).toHaveLength(2);
+});
+
+it('distinguishes a flying glacial claw from its teleport recast', () => {
+  const { g, player, enemy } = duel('efrigid');
+  const audio = new CombatSound();
+  const cues: SoundId[] = [];
+  for (let tick = 0; tick < 12; tick++) {
+    const command = { type: 'cast' as const, index: 2, x: 800, z: 0 };
+    g.step({ tick, orders: tick === 0 || tick === 10 ? [{ slot: 0, command }] : [], leavers: [] });
+    audio.tick(g, player, capture([], g, player, new Set([player.id, enemy.id])), player, (id) =>
+      cues.push(id),
+    );
+  }
+  expect(cues.filter((id) => id === 'claw' || id === 'blink')).toEqual(['claw', 'blink']);
+});

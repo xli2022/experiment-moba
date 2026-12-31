@@ -12,8 +12,11 @@ import type { Transport } from './transport';
 export interface Player extends Seat {
   id: string;
 }
-export const PROTOCOL = 2;
+export const PROTOCOL = 11;
 export const TIMEOUT = 12000;
+// A client can start waiting a frame earlier than the host. Allow time for
+// the host to drop an absent guest and deliver the resulting turn.
+const HOST_TIMEOUT = TIMEOUT + 3000;
 type Input = { type: 'input'; tick: number; commands: Command[] };
 type Turn = { type: 'turn'; frame: Frame };
 export function isInput(value: unknown): value is Input {
@@ -23,7 +26,8 @@ export function isInput(value: unknown): value is Input {
     integer(p.tick, 1e8) &&
     Array.isArray(p.commands) &&
     p.commands.length <= MAX_COMMANDS &&
-    p.commands.every(validCommand)
+    // BroadcastChannel preserves holes, which Array.every would skip.
+    [...p.commands].every(validCommand)
   );
 }
 export function isTurn(value: unknown): value is Turn {
@@ -35,10 +39,10 @@ export function isTurn(value: unknown): value is Turn {
     integer(f.tick, 1e8) &&
     Array.isArray(f.orders) &&
     f.orders.length <= 10 * MAX_COMMANDS &&
-    f.orders.every((o) => o && integer(o.slot, 9) && validCommand(o.command)) &&
+    [...f.orders].every((o) => o && integer(o.slot, 9) && validCommand(o.command)) &&
     Array.isArray(f.leavers) &&
     f.leavers.length <= 10 &&
-    f.leavers.every((n) => integer(n, 9)) &&
+    [...f.leavers].every((n) => integer(n, 9)) &&
     (f.checksum === undefined || integer(f.checksum, 0xffffffff))
   );
 }
@@ -77,10 +81,21 @@ export class Lockstep {
   get waiting() {
     return this.blockedAt !== null && performance.now() - this.blockedAt > 450;
   }
+  // Multiplayer trades wait for a sequenced turn. The solo shop pauses the
+  // clock, so apply just the trade without advancing combat or flushing inputs.
+  trade(type: 'buy' | 'sell', index: number) {
+    if (this.link.mode !== 'solo') {
+      this.issue({ type, index });
+      return false;
+    }
+    if (!validCommand({ type, index }) || this.game.winner !== -1) return false;
+    this.game.effects = [];
+    return this.game.trade(this.hero, index, type);
+  }
   issue(c: Command) {
     if (!validCommand(c)) return;
     // Coalesce motion, especially while waiting for a slow peer.
-    if (c.type === 'walk' || c.type === 'move')
+    if (c.type === 'walk' || c.type === 'move' || c.type === 'attackMove')
       this.queue = this.queue.filter((x) => x.type !== c.type);
     if (this.queue.length < 32) this.queue.push(c);
   }
@@ -137,13 +152,13 @@ export class Lockstep {
       this.sent = tick;
     }
     let frame: Frame | undefined;
-    const timedOut = this.blockedAt !== null && now - this.blockedAt >= TIMEOUT;
+    const waited = this.blockedAt === null ? 0 : now - this.blockedAt;
     if (this.hosting) {
       const inputs = this.input.get(tick);
       if (tick >= this.lead)
         for (const [peer, slot] of this.peers) {
           if (inputs?.has(slot)) continue;
-          if (!timedOut) {
+          if (waited < TIMEOUT) {
             this.blockedAt ??= now;
             return false;
           }
@@ -161,7 +176,7 @@ export class Lockstep {
       frame = this.turns.get(tick);
       if (!frame) {
         this.blockedAt ??= now;
-        if (timedOut) this.error = 'The host stopped responding.';
+        if (waited >= HOST_TIMEOUT) this.error = 'The host stopped responding.';
         return false;
       }
       if (frame.leavers.includes(this.slot)) {

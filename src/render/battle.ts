@@ -1,30 +1,85 @@
 import * as T from 'three';
-import { Game, Unit, vision, type Effect } from '../game/game';
-import { heroes, type HeroId } from '../game/heroes';
-import { pt, towards, clamp, lanes, groves, LIMIT, type Point } from '../game/map';
+import { Game, Unit, vision, PLATING_END_TICK, smiteDamage, monsters } from '../game/game';
+import { HZ, STEP } from '../game/commands';
+import { MASAMUNE_R2_RANGE, troops } from '../game/units';
+import { heroes } from '../game/heroes';
+import { pt, towards, clamp, clearTrees, LIMIT, type Point } from '../game/map';
+import { Radiance, world, sat, type Vec } from './radiance';
+import { capture, impact, judgment, phase, type Animation } from './impacts';
+import { projectile, mint } from './spellArt';
+import { DashTrail, enchant, fields, mark, towerLock } from './enchantments';
+import { guide } from './guides';
 import { Actor, lights } from './actors';
-import { building, canvas, MAP_SIZE, minion, teamColors, terrain } from './landscape';
+import { teamColors } from './sculpt';
+import { minion } from './troops';
+import { monster } from './wildlife';
+import { pose } from './motion';
+import { MAP_SIZE } from './surface';
+import { Minimap } from './minimap';
+import { building, inhibitor } from './structures';
+import { canvas, terrain } from './landscape';
 
 const ally = '#56dfff',
   enemy = '#ff636b',
   self = '#99f36c',
   gold = '#ffdb85';
+
 const heightOf = (u: Unit) =>
-  u.kind === 'minion' ? 1.95 : u.kind === 'hero' ? 4.25 : u.kind === 'tower' ? 5.95 : 8.45;
+  u.kind === 'monster'
+    ? u.monsterKind === 'baron'
+      ? 6.9
+      : u.monsterKind === 'elder' || u.monsterKind === 'drake'
+        ? 5.2
+        : u.monsterKind === 'herald' || u.monsterKind === 'blue' || u.monsterKind === 'red'
+          ? 4.0
+          : u.monsterKind && monsters[u.monsterKind].large
+            ? 2.7
+            : 1.85
+    : u.kind === 'minion'
+      ? u.troop === 'herald'
+        ? 3.8
+        : u.siege
+          ? 3.1
+          : 1.95
+      : u.kind === 'hero'
+        ? 4.25
+        : u.kind === 'inhibitor'
+          ? 4.2
+          : u.kind === 'tower'
+            ? 5.95
+            : 8.45;
+
+// Wing tips can project well above a creature's head. Keep the click
+// regions tied to the body while giving its health bar more clearance.
+function labelHeight(u: Unit) {
+  if (u.kind === 'minion') return heightOf(u) + (u.troop === 'siege' ? 0.38 : 0.48);
+  if (u.kind !== 'monster') return heightOf(u);
+  switch (u.monsterKind) {
+    case 'drake':
+      return 7.62;
+    case 'elder':
+      return 8.94;
+    case 'baron':
+      return 8.22;
+    case 'herald':
+      return 5.28;
+    default:
+      return heightOf(u) + 0.38;
+  }
+}
+
 const point = (u: Point) => pt(u.x, u.z);
+
 interface Visual {
   root: T.Object3D;
   actor?: Actor;
+  trail?: DashTrail;
   shadow: T.Mesh;
   prev: Point;
   attack: number;
   moving: boolean;
-}
-interface Animation extends Effect {
-  age: number;
-  duration: number;
-  team: number;
-  hero?: HeroId;
+  shown: boolean;
+  step: number;
 }
 const back = new T.Color('#102c35');
 
@@ -32,14 +87,16 @@ function shadowGeometry() {
   const c = canvas(64),
     ctx = c.getContext('2d')!;
   const g = ctx.createRadialGradient(32, 32, 1, 32, 32, 32);
-  g.addColorStop(0, '#0c121fe9');
-  g.addColorStop(0.54, '#091824a6');
+  g.addColorStop(0, '#0c121fc2');
+  g.addColorStop(0.54, '#09182476');
   g.addColorStop(1, '#09182400');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 64, 64);
+  const map = new T.CanvasTexture(c);
+  map.colorSpace = T.SRGBColorSpace;
   const m = new T.Mesh(
     new T.PlaneGeometry(2, 2),
-    new T.MeshBasicMaterial({ map: new T.CanvasTexture(c), transparent: true, depthWrite: false }),
+    new T.MeshBasicMaterial({ map, transparent: true, depthWrite: false, toneMapped: false }),
   );
   m.rotation.x = -Math.PI / 2;
   return m;
@@ -51,19 +108,31 @@ export class BattleView {
   private templates = new Map<string, T.Object3D>();
   private visuals = new Map<number, Visual>();
   private shadow = shadowGeometry();
-  private land = terrain();
-  private sun = new T.DirectionalLight(0xffffff, 0);
+  private sun = new T.DirectionalLight(0xffebcb, 2.56);
+  private lightDirection = new T.Vector3(38, 57, -24).normalize();
+  private lightRight = new T.Vector3()
+    .crossVectors(new T.Vector3(0, 1, 0), this.lightDirection)
+    .normalize();
+  private lightUp = new T.Vector3().crossVectors(this.lightDirection, this.lightRight);
   private occupied: { x: number; y: number; w: number }[] = [];
   private circles = [self, ally, enemy].map((color, i) => {
-    const mesh = new T.Mesh(
-      new T.RingGeometry(i === 0 ? 0.98 : 0.85, i === 0 ? 1.07 : 0.91, 48),
-      new T.MeshBasicMaterial({ color, transparent: true, opacity: 0.96, depthWrite: false }),
+    return new T.Mesh(
+      new T.RingGeometry(i === 0 ? 0.98 : 0.85, i === 0 ? 1.045 : 0.9, 64),
+      new T.MeshBasicMaterial({
+        color,
+        transparent: true,
+        toneMapped: false,
+        opacity: 0.96,
+        depthWrite: false,
+      }),
     );
-    return mesh;
   });
-  private mist = canvas(320);
+  private mist = canvas(384);
   private fog = new T.CanvasTexture(this.mist);
-  private miniBase = canvas(360);
+  private worldMap = terrain(this.fog);
+  private chart = new Minimap(this.worldMap.atlas, this.worldMap.trees);
+  private magic = new Radiance();
+  private reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   private effects: Animation[] = [];
   private seen = new Set<number>();
   private scale = 1;
@@ -78,52 +147,29 @@ export class BattleView {
   private pulse = 0;
   private center = pt(0, 0);
   zoom = 23.5;
+  private targetZoom = this.zoom;
   follow = true;
   cursor = pt(0, 0);
   hover = -1;
   aim = -1;
   range = false;
+
   constructor(private renderer: T.WebGLRenderer) {
     this.scene.background = back;
-    lights(this.scene, true);
-    this.scene.add(this.land);
-    // Keep shadow resolution concentrated around the camera.
+    lights(this.scene, this.sun);
+    this.scene.add(this.worldMap.land, this.magic.root);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(1536, 1536);
-    this.sun.shadow.normalBias = 0.026;
-    this.sun.shadow.bias = -0.0003;
-    Object.assign(this.sun.shadow.camera, {
-      left: -33,
-      right: 33,
-      top: 33,
-      bottom: -33,
-      near: 1,
-      far: 155,
-    });
-    this.sun.shadow.camera.updateProjectionMatrix();
-    this.scene.add(this.sun, this.sun.target);
-    const shadows = new T.Mesh(
-      new T.PlaneGeometry(MAP_SIZE, MAP_SIZE),
-      new T.ShadowMaterial({ color: 0x06192a, opacity: 0.38, depthWrite: false }),
-    );
-    shadows.rotation.x = -Math.PI / 2;
-    shadows.position.y = 0.02;
-    shadows.receiveShadow = true;
-    this.scene.add(shadows);
-    const veil = new T.Mesh(
-      new T.PlaneGeometry(MAP_SIZE, MAP_SIZE),
-      new T.MeshBasicMaterial({
-        map: this.fog,
-        depthWrite: false,
-        transparent: true,
-        opacity: 0.64,
-      }),
-    );
-    veil.rotation.x = -Math.PI / 2;
-    veil.position.y = 0.014;
-    this.scene.add(veil);
-    this.paintMini();
+    const size = Math.min(renderer.capabilities.maxTextureSize, innerWidth < 730 ? 1536 : 2048);
+    this.sun.shadow.mapSize.set(size, size);
+    this.sun.shadow.normalBias = 0.022;
+    this.sun.shadow.bias = -0.00016;
+    this.sun.shadow.radius = 1.6;
+    this.sun.shadow.camera.near = 1;
+    this.sun.shadow.camera.far = 210;
+    this.fog.generateMipmaps = false;
+    this.fog.minFilter = T.LinearFilter;
   }
+
   start(game: Game, slot: number, overlay: HTMLCanvasElement, map: HTMLCanvasElement) {
     this.game = game;
     this.player = game.heroes[slot];
@@ -131,26 +177,32 @@ export class BattleView {
     this.follow = true;
     this.hover = this.aim = -1;
     this.range = false;
-    this.land.rotation.y = this.player.team * Math.PI;
+    this.worldMap.factions.rotation.y = this.player.team * Math.PI;
+    this.renderer.toneMapping = T.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 1.14;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = T.PCFShadowMap;
     this.lastFog = -10;
     this.prevZoom = 0;
-    this.zoom = innerWidth < 730 ? 19 : 21.5;
+    this.zoom = this.targetZoom = innerWidth < 730 ? 19 : 21.5;
     this.ctx = overlay.getContext('2d')!;
     this.mini = map.getContext('2d')!;
     this.resize();
     this.sync(true);
   }
+
   resize() {
-    const dpr = Math.min(devicePixelRatio, 1.65),
+    const dpr = Math.min(devicePixelRatio, 2),
       c = this.ctx.canvas;
     c.width = innerWidth * dpr;
     c.height = innerHeight * dpr;
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.prevZoom = 0;
   }
+
   clear() {
+    this.renderer.toneMapping = T.NoToneMapping;
+    this.renderer.toneMappingExposure = 1;
     this.renderer.shadowMap.enabled = false;
     this.visuals.forEach((v) => {
       this.scene.remove(v.root, v.shadow);
@@ -161,82 +213,109 @@ export class BattleView {
     this.effects = [];
     this.click = undefined;
   }
+
   private create(u: Unit): Visual {
     let root: T.Object3D, actor: Actor | undefined;
     const side = u.team === this.player.team ? 0 : 1;
     if (u.kind === 'hero') {
-      actor = new Actor(u.hero, side === 1);
+      actor = new Actor(u.hero, true);
       root = actor.root;
       root.scale.setScalar(heroes[u.hero].kit === 'archer' ? 1.94 : 1.91);
       actor.mixer.update(0.1 * u.id);
+    } else if (u.kind === 'monster' && u.monsterKind) {
+      const key = 'monster:' + u.monsterKind + ':' + u.monsterElement;
+      if (!this.templates.has(key))
+        this.templates.set(key, monster(u.monsterKind, u.monsterElement));
+      root = this.templates.get(key)!.clone();
     } else {
-      const key = u.kind + side + u.ranged;
+      const key = u.kind + side + u.troop + u.tier;
       if (!this.templates.has(key))
         this.templates.set(
           key,
-          u.structure ? building(side, u.kind === 'core') : minion(side, u.ranged),
+          u.kind === 'inhibitor'
+            ? inhibitor(side)
+            : u.structure
+              ? building(side, u.kind === 'core', u.tier)
+              : minion(side, u.troop),
         );
       root = this.templates.get(key)!.clone();
-      if (u.siege) root.scale.setScalar(1.48);
     }
     const shadow = this.shadow.clone();
-    root.traverse((o) => {
-      if (o instanceof T.Mesh) o.castShadow = true;
-    });
+    if (!actor) root.rotation.order = 'YXZ';
     if (actor) {
       const circle = this.circles[u === this.player ? 0 : side + 1].clone();
+      // Keep the team identifier legible through ground fog and blizzards.
+      circle.renderOrder = 7;
       circle.position.x = 0.07;
       circle.position.z = 0.028;
       shadow.add(circle);
     }
-    shadow.scale.setScalar(u.structure ? 2.4 : u.kind === 'hero' ? 1.27 : 0.75);
+    shadow.scale.setScalar(
+      u.kind === 'core'
+        ? 2.6
+        : u.kind === 'monster'
+          ? u.monsterKind && monsters[u.monsterKind].epic
+            ? 2.4
+            : u.monsterKind && monsters[u.monsterKind].large
+              ? 1.45
+              : 0.85
+          : u.kind === 'inhibitor'
+            ? 1.9
+            : u.structure
+              ? 2.2
+              : u.kind === 'hero'
+                ? 1.27
+                : u.siege
+                  ? 1.3
+                  : 0.75,
+    );
     this.scene.add(root, shadow);
     root.rotation.y = Math.atan2(u.dx, u.dz);
-    return { root, actor, shadow, prev: point(u), attack: -100, moving: false };
+    return {
+      root,
+      actor,
+      trail: actor && u.hero === 'masamune' ? new DashTrail() : undefined,
+      shadow,
+      prev: point(u),
+      attack: -100,
+      moving: false,
+      shown: false,
+      step: u.id,
+    };
   }
+
   sync(init = false) {
     const g = this.game;
     for (const [id, v] of this.visuals)
       if (!g.get(id)) {
         this.scene.remove(v.root, v.shadow);
+        v.actor?.dispose();
         this.visuals.delete(id);
       }
     this.seen.clear();
     for (const u of g.units) {
       if (!this.visuals.has(u.id)) this.visuals.set(u.id, this.create(u));
       const v = this.visuals.get(u.id)!;
-      v.moving = (v.prev.x - u.x) ** 2 + (v.prev.z - u.z) ** 2 > 36;
+      v.moving = (v.prev.x - u.x) ** 2 + (v.prev.z - u.z) ** 2 > 16;
       v.prev = point(u);
       const show = g.visible(this.player.team, u);
+      v.trail?.update(u, g.tick, show && v.shown && !init);
       if (show) this.seen.add(u.id);
       if (
         init ||
-        !v.root.visible ||
+        !v.shown ||
         Math.abs(v.root.position.x * 100 - u.x) + Math.abs(v.root.position.z * 100 - u.z) > 1200
       )
         v.root.position.set(u.x / 100, 0, u.z / 100);
-      v.root.visible =
+      v.shown =
         show && (u.alive || (u.kind === 'hero' && u.respawn > 0 && g.tick - u.lastHit < 48));
-      v.shadow.visible = v.root.visible && u.alive;
     }
-    for (const e of g.effects) {
-      if (!this.seen.has(e.from) && !this.seen.has(e.to)) continue;
-      const from = g.get(e.from);
-      if (e.kind === 'gold' && this.player.id !== e.from) continue;
-      const duration =
-        e.kind === 'attack'
-          ? e.value / 20
-          : e.kind === 'cast'
-            ? 0.48
-            : e.kind === 'hit'
-              ? 0.56
-              : e.kind === 'gold'
-                ? 1
-                : 0.62;
-      this.effects.push({ ...e, age: 0, duration, hero: from?.hero, team: from?.team ?? 0 });
-    }
+    // A multiplayer worker keeps ticking even when background tabs stop drawing.
+    this.effects = capture(this.effects, g, this.player, this.seen);
     if (g.tick - this.lastFog >= 4) this.updateFog();
+    return { events: this.effects, center: this.center };
   }
+
   private updateFog() {
     this.lastFog = this.game.tick;
     const c = this.mist,
@@ -246,19 +325,32 @@ export class BattleView {
     ctx.fillStyle = '#061627';
     ctx.fillRect(0, 0, c.width, c.height);
     ctx.globalCompositeOperation = 'destination-out';
-    for (const u of this.game.units) {
-      if (u.team !== this.player.team || !u.alive) continue;
-      const x = c.width / 2 + (u.x * s) / 100,
-        y = c.width / 2 + (u.z * s) / 100,
-        r = (s * vision(u)) / 100;
-      const grad = ctx.createRadialGradient(x, y, r * 0.65, x, y, r * 1.14);
+
+    const reveal = (wx: number, wz: number, radius: number) => {
+      const x = c.width / 2 + (wx * s) / 100,
+        y = c.width / 2 + (wz * s) / 100,
+        r = (s * radius) / 100;
+      const grad = ctx.createRadialGradient(x, y, r * 0.65, x, y, r * 1.12);
       grad.addColorStop(0, 'black');
       grad.addColorStop(1, 'transparent');
       ctx.fillStyle = grad;
       ctx.fillRect(x - r * 1.2, y - r * 1.2, r * 2.4, r * 2.4);
+    };
+
+    for (const u of this.game.units) {
+      if (u.team !== this.player.team || !u.alive) continue;
+      reveal(u.x, u.z, vision(u));
+    }
+    for (const z of this.game.zones) {
+      if ((z.kind === 'vision' || z.kind === 'shrine') && z.team === this.player.team)
+        reveal(z.x, z.z, z.radius);
+    }
+    for (const m of this.game.missiles) {
+      if (m.kind === 'hawk' && m.team === this.player.team) reveal(m.head.x, m.head.z, m.radius);
     }
     this.fog.needsUpdate = true;
   }
+
   private project(p: Point, h = 0) {
     return {
       x: innerWidth * 0.5 + ((p.x - this.center.x) * this.scale) / 100,
@@ -280,6 +372,9 @@ export class BattleView {
       pt(this.center.x - (100 * dx) / this.scale, this.center.z - (125 * dy) / this.scale),
     );
   }
+  zoomBy(delta: number) {
+    this.targetZoom = clamp(this.targetZoom + delta, 36, 15);
+  }
   moveMark(p: Point) {
     this.click = p;
     this.pulse = 0;
@@ -289,7 +384,7 @@ export class BattleView {
     this.hover = -1;
     let min = Infinity;
     for (const u of this.game.units) {
-      if (!u.alive || u.team === this.player.team || !this.seen.has(u.id)) continue;
+      if (!u.alive || u.stasis || u.team === this.player.team || !this.seen.has(u.id)) continue;
       const a = this.project(u),
         b = this.project(u, heightOf(u));
       const dx = Math.abs(a.x - x),
@@ -302,79 +397,7 @@ export class BattleView {
     }
     this.renderer.domElement.style.cursor = this.hover !== -1 ? 'crosshair' : 'default';
   }
-  private paintMini() {
-    const c = this.miniBase,
-      k = c.width / 10000,
-      ctx = c.getContext('2d')!;
-    ctx.fillStyle = '#173c36';
-    ctx.fillRect(0, 0, c.width, c.height);
-    ctx.save();
-    ctx.translate(c.width / 2, c.height / 2);
-    ctx.scale(k, k);
-    ctx.strokeStyle = '#2e7985';
-    ctx.lineWidth = 680;
-    ctx.beginPath();
-    ctx.moveTo(-5000, -5000);
-    ctx.lineTo(5000, 5000);
-    ctx.stroke();
-    ctx.strokeStyle = '#927e53';
-    ctx.lineWidth = 465;
-    ctx.lineJoin = 'round';
-    for (const lane of lanes) {
-      ctx.beginPath();
-      lane.forEach((p) => ctx.lineTo(p.x, p.z));
-      ctx.stroke();
-    }
-    ctx.fillStyle = '#091f25';
-    for (const g of groves) {
-      ctx.beginPath();
-      ctx.arc(g.x, g.z, g.r, 0, 7);
-      ctx.fill();
-    }
-    ctx.restore();
-  }
-  private drawMini() {
-    const c = this.mini.canvas,
-      ctx = this.mini,
-      scale = c.width / 10000;
-    ctx.drawImage(this.miniBase, 0, 0, c.width, c.height);
-    const left = ((MAP_SIZE - 100) / 2 / MAP_SIZE) * this.mist.width,
-      w = (100 / MAP_SIZE) * this.mist.width;
-    ctx.globalAlpha = 0.59;
-    ctx.drawImage(this.mist, left, left, w, w, 0, 0, c.width, c.height);
-    ctx.globalAlpha = 1;
-    for (const list of [this.game.units, this.game.heroes])
-      for (const u of list) {
-        if (!u.alive || !this.seen.has(u.id) || (u.kind === 'hero') !== (list === this.game.heroes))
-          continue;
-        const x = (u.x + 5000) * scale,
-          y = (u.z + 5000) * scale;
-        ctx.fillStyle = u === this.player ? self : u.team === this.player.team ? ally : enemy;
-        if (u.structure) {
-          const width = u.kind === 'core' ? 23 : 13;
-          ctx.fillRect(x - width * 0.5, y - width * 0.5, width, width);
-        } else {
-          ctx.beginPath();
-          ctx.arc(x, y, u.kind === 'hero' ? (u === this.player ? 11 : 9) : 3.6, 0, 7);
-          ctx.fill();
-          if (u.kind === 'hero') {
-            ctx.strokeStyle = u === this.player ? '#fff' : '#061929';
-            ctx.lineWidth = 2.5;
-            ctx.stroke();
-          }
-        }
-      }
-    ctx.strokeStyle = 'white';
-    ctx.lineWidth = 2.2;
-    const x = (innerWidth / this.scale) * 50,
-      z = this.zoom * 62.5;
-    ctx.strokeRect(
-      (this.center.x + 5000 - x) * scale,
-      (this.center.z + 5000 - z) * scale,
-      2 * x * scale,
-      2 * z * scale,
-    );
-  }
+
   private ring(p: Point, r: number, color: string, fill = '', width = 1.6) {
     const { x, y } = this.project(p),
       ctx = this.ctx;
@@ -418,22 +441,66 @@ export class BattleView {
     ctx.fillStyle = g;
     ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
   }
-  private label(u: Unit) {
+
+  private label(u: Unit, now: number) {
+    // Fallen inhibitor / nexus turret respawn timer badge
+    if (!u.alive) {
+      if (
+        (u.kind === 'inhibitor' || (u.kind === 'tower' && u.tier === 4)) &&
+        u.respawnStructure > 0
+      ) {
+        const { x, y } = this.project(u, 1.5);
+        if (x > -60 && x < innerWidth + 60 && y > -30 && y < innerHeight + 40) {
+          const sec = Math.ceil(u.respawnStructure / HZ);
+          const m = Math.floor(sec / 60),
+            s = String(sec % 60).padStart(2, '0');
+          this.text(`${u.idLabel} ${m}:${s}`, x, y, 11, '#a9c9d8');
+        }
+      }
+      return;
+    }
     const unit = this.visuals.get(u.id)!;
-    if (!unit.root.visible || !u.alive) return;
+    if (!unit.root.visible) return;
     const { x, y } = this.project(
         { x: unit.root.position.x * 100, z: unit.root.position.z * 100 },
-        u.siege ? 3.1 : heightOf(u),
+        labelHeight(u),
       ),
       ctx = this.ctx;
     if (x < -75 || x > innerWidth + 75 || y < -30 || y > innerHeight + 60) return;
+
     const mine = u === this.player,
       friendly = u.team === this.player.team,
+      neutral = u.kind === 'monster',
       hero = u.kind === 'hero';
-    const color = mine ? self : friendly ? ally : enemy;
+    const isEpic = neutral && !!u.monsterKind && !!monsters[u.monsterKind].epic;
+    const isLargeM = neutral && !!u.monsterKind && monsters[u.monsterKind].large;
+    const color = neutral
+      ? isEpic
+        ? '#ffbe4f'
+        : '#e6a543'
+      : mine
+        ? self
+        : friendly
+          ? ally
+          : enemy;
     const size = Math.min(1.28, Math.max(0.76, this.scale / 34));
-    const w = (u.kind === 'minion' ? 29 : u.kind === 'core' ? 110 : 76) * size,
-      h = (u.kind === 'minion' ? 3 : 6) * size;
+    const w =
+        (neutral
+          ? isEpic
+            ? 122
+            : isLargeM
+              ? 68
+              : 32
+          : u.kind === 'minion'
+            ? u.siege
+              ? 48
+              : 29
+            : u.kind === 'core'
+              ? 114
+              : u.kind === 'inhibitor'
+                ? 82
+                : 78) * size,
+      h = (neutral ? (isEpic ? 8 : isLargeM ? 5 : 3) : u.kind === 'minion' ? 3 : 6) * size;
     const left = Math.floor(x - w * 0.5);
     let top = Math.floor(y);
     if (hero) {
@@ -450,35 +517,118 @@ export class BattleView {
       )
     )
       return;
+
+    const hasRes = hero && heroes[u.hero].resource !== 'none';
     ctx.fillStyle = '#030e19';
-    ctx.fillRect(left - 1, top - 1, w + 2, h + (hero ? 5 : 2));
+    ctx.fillRect(left - 1, top - 1, w + 2, h + (hasRes ? 5 : 2));
     ctx.fillStyle = '#3a2835';
     ctx.fillRect(left, top, w, h);
     ctx.fillStyle = color;
     ctx.fillRect(left, top, (w * u.hp) / u.max, h);
-    if (hero) {
-      ctx.fillStyle = '#092b44';
-      ctx.fillRect(left, top + h + 1, w, 2);
-      ctx.fillStyle = '#40aaff';
-      ctx.fillRect(left, top + h + 1, (w * u.mana) / 300, 2);
-      ctx.fillStyle = '#09203273';
-      for (let i = 250; i < u.max; i += 250) ctx.fillRect(left + (i * w) / u.max, top, 1, h);
-      if (u.shield) {
-        ctx.fillStyle = '#f5f5cf';
-        ctx.fillRect(left, top - 3, (w * u.shield) / u.max, 2);
-        this.ring(u, 1.17, '#ffe09e', '#fff0b318');
+
+    // Outer Turret Plating dividers (5 segments until 14:00)
+    if (u.kind === 'tower' && u.tier === 1 && u.plates > 0 && this.game.tick < PLATING_END_TICK) {
+      ctx.fillStyle = '#ffdf78';
+      for (let p = 1; p < 5; p++) {
+        ctx.fillRect(left + (w * p) / 5, top - 1, 1.5, h + 2);
       }
+    }
+
+    if (neutral && (isLargeM || this.hover === u.id)) {
+      // Exact LoL Smite execute marker on Large & Epic monster health bars!
+      const sDmg = smiteDamage(this.player, this.game.tick);
+      const smiteX = Math.min(w, (w * sDmg) / u.max);
+      if (u.hp <= sDmg) {
+        ctx.fillStyle = '#fff08a';
+        ctx.fillRect(left, top, (w * u.hp) / u.max, h);
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(left + smiteX - 1, top - 1, 2, h + 2);
+      if (u.patience < 100 || u.resetting) {
+        ctx.fillStyle = '#07141f';
+        ctx.fillRect(left, top + h + 2, w, 3);
+        ctx.fillStyle = u.resetting ? '#ff6454' : '#ffe680';
+        ctx.fillRect(left, top + h + 2, (w * u.patience) / 100, 3);
+      }
+      if (isEpic || this.hover === u.id) {
+        this.text(
+          `${u.idLabel}  ·  ${u.hp} / ${u.max}`,
+          x,
+          top - 6,
+          isEpic ? 12 : 11,
+          isEpic ? '#ffe694' : gold,
+        );
+      }
+    }
+
+    if (!friendly && u.kind === 'minion') {
+      const damage = this.game.lastHitDamage(this.player, u);
+      const window = Math.min(w, (w * damage) / u.max);
+      if ((w * u.hp) / u.max <= window) {
+        ctx.fillStyle = gold;
+        ctx.fillRect(left, top, (w * u.hp) / u.max, h);
+      }
+      ctx.fillStyle = '#fff0ac';
+      ctx.fillRect(left + window - 1, top - 1, 1, h + 2);
+      if (this.hover === u.id)
+        this.text(troops[u.troop].name + '  ·  ' + u.troopGold + 'g', x, top - 7, 12, gold);
+    }
+
+    if (hero) {
+      if (hasRes) {
+        const res = heroes[u.hero].resource;
+        ctx.fillStyle = res === 'energy' ? '#3a2d08' : '#092b44';
+        ctx.fillRect(left, top + h + 1, w, 2);
+        ctx.fillStyle = res === 'energy' ? '#ffd94a' : '#40aaff';
+        ctx.fillRect(left, top + h + 1, (w * u.mana) / Math.max(1, u.resourceMax), 2);
+      }
+      // Classic LoL 100-HP & 1000-HP tick notches on champion HP bar
+      for (let i = 100; i < u.max; i += 100) {
+        ctx.fillStyle = i % 1000 === 0 ? '#030c14cc' : '#09203266';
+        ctx.fillRect(left + (i * w) / u.max, top, i % 1000 === 0 ? 1.5 : 1, h);
+      }
+      const totalShield = u.totalShield;
+      if (totalShield > 0) {
+        ctx.fillStyle = '#f5f5cf';
+        ctx.fillRect(left, top - 3, Math.min(w, (w * totalShield) / u.max), 2);
+      }
+
       ctx.fillStyle = '#081b24';
       ctx.fillRect(left - 17, top - 4, 17, 17);
       this.text(String(u.level), left - 9, top + 8, 10, gold);
+
+      const statusText = u.stasis
+        ? 'Stasis'
+        : u.stun
+          ? 'Stunned'
+          : u.charm
+            ? 'Charmed'
+            : u.root
+              ? 'Rooted'
+              : u.silence
+                ? 'Silenced'
+                : u.recall
+                  ? 'Recalling'
+                  : u.invis
+                    ? 'Invisible'
+                    : u.name;
       this.text(
-        u.stun ? 'Stunned' : u.recall ? 'Recalling' : u.name,
+        statusText,
         x,
         top - 6,
         Math.round(12 * size),
-        mine ? '#fcf6c9' : '#ffffff',
+        u.stun || u.charm || u.root || u.silence ? '#ff9f84' : mine ? '#fcf6c9' : '#ffffff',
       );
+
       if (mine) {
+        if (u.winding !== -1 || u.casting) {
+          const span = Math.max(1, u.releaseAt - u.attackAt);
+          const fraction = Math.min(1, (now - u.attackAt) / span);
+          ctx.fillStyle = '#041421';
+          ctx.fillRect(left - 1, top + h + 5, w + 2, 4);
+          ctx.fillStyle = u.casting ? '#a0edff' : gold;
+          ctx.fillRect(left, top + h + 6, w * fraction, 2);
+        }
         const y0 = top - 29 + Math.sin(this.time * 4) * 2;
         ctx.fillStyle = gold;
         ctx.beginPath();
@@ -487,131 +637,168 @@ export class BattleView {
         ctx.lineTo(x, y0 + 1);
         ctx.fill();
       }
-    } else if (u.structure && this.game.locked(u)) this.text('Guarded', x, y - 6, 11, gold);
+    } else if (!friendly && u.structure && this.game.locked(u)) {
+      this.text('Invulnerable', x, y - 6, 11, gold);
+    }
   }
+
   private preview() {
     const p = this.player;
     if (!p.alive) return;
-    const target = this.game.get(this.hover);
+    const target = this.seen.has(this.hover) ? this.game.get(this.hover) : undefined;
     if (target) {
       this.ring(target, target.radius / 100 + 0.34, '#ff664c', '#ff352123', 2.4);
-      if (target.structure) this.ring(target, target.range / 100, '#ff8068cc', '#fc3e350c');
+      if (target.kind === 'tower')
+        this.ring(
+          target,
+          (target.range + target.radius + p.radius) / 100,
+          '#ff8068cc',
+          '#fc3e350c',
+        );
     }
-    if (this.range) this.ring(p, p.range / 100, ally + 'bb', ally + '12');
+    if (this.range) this.ring(p, (p.effectiveRange + p.radius) / 100, ally + 'bb', ally + '12');
     if (this.aim < 0) return;
     const s = heroes[p.hero].skills[this.aim],
       ctx = this.ctx,
       from = this.project(p);
-    const to = towards(p, this.cursor, s.range * 100, s.shape === 'line'),
-      a = this.project(to);
-    const tint = p.canCast(this.aim) ? '#80fff1' : '#ff7760';
-    if (s.shape === 'self') this.ring(p, s.radius, tint, tint + '20');
-    else if (s.shape === 'circle' || s.shape === 'leap') {
-      this.ring(p, s.range, tint + '85');
-      this.ring(to, s.radius, tint, tint + '34');
-    } else {
-      ctx.globalAlpha = 0.3;
-      this.line(from.x, from.y, a.x, a.y, this.scale * s.radius * 2, tint);
-      ctx.globalAlpha = 1;
-      this.line(from.x, from.y, a.x, a.y, 2, tint);
-      this.ring(to, s.radius, tint);
+    const shape = p.aimShape(this.aim, this.game.tick);
+    const tint = p.canCast(this.aim, this.game.tick) ? '#80fff1' : '#ff7760';
+    if (shape === 'self' && p.isRecastReady(this.aim, this.game.tick)) return;
+    const hawk = p.hero === 'fee' && this.aim === 2;
+    const maxR = s.range >= 9000 ? 2200 : s.range;
+    const to =
+      shape === 'dash'
+        ? clearTrees(towards(p, this.cursor, MASAMUNE_R2_RANGE, true))
+        : hawk
+          ? this.cursor
+          : towards(p, this.cursor, maxR, shape === 'line' || shape === 'cone');
+    if (shape === 'target' || shape === 'circle') this.ring(p, s.range / 100, tint + 'a8');
+    if (hawk) {
+      const end = this.project(to);
+      this.line(from.x, from.y, end.x, end.y, 1.5, tint);
     }
+    guide(ctx, from, this.scale, p, to, hawk ? 'circle' : shape, s.radius, tint, p, this.time);
   }
 
-  private fx(dt: number) {
-    const ctx = this.ctx,
-      s = this.scale;
-    if (this.click && (this.pulse += dt) < 0.55) {
-      ctx.globalAlpha = 1 - this.pulse / 0.55;
-      this.ring(this.click, 1.04 - this.pulse * 1.45, self, '#a9ff7244', 2);
-      ctx.globalAlpha = 1;
-    }
-    this.effects = this.effects.filter((e) => {
-      const t = Math.min(e.age / e.duration, 1);
-      e.age += dt;
-      const a = this.project(e.a, 1.2),
-        b = this.project(e.b, 1);
-      if (Math.min(a.x, b.x) > innerWidth + 500 || Math.max(a.x, b.x) < -500) return t < 1;
-      const color = teamColors[e.team === this.player.team ? 0 : 1];
-      ctx.globalAlpha = 1 - t * t;
-      if (e.kind === 'attack') {
-        const from = this.game.get(e.from);
-        a.y -= (from?.structure ? 1.8 : from?.kind === 'hero' ? 0.41 : 0) * s;
-        const x = a.x + (b.x - a.x) * t,
-          y = a.y + (b.y - a.y) * t;
-        this.line(
-          x,
-          y,
-          x - (b.x - a.x) * 0.18,
-          y - (b.y - a.y) * 0.18,
-          from?.structure ? 5 : 3,
-          color,
-        );
-        this.halo(x, y, from?.structure ? 13 : 7, color);
-      } else if (e.kind === 'cast' && e.hero) {
-        const skill = heroes[e.hero].skills[e.value];
-        const c = {
-          fee: e.value === 3 ? gold : '#69ffc3',
-          lancelot: e.value === 3 ? gold : '#82d7ff',
-          azura: ['#ff74c9', '#7dffb0', '#cf97ff', '#ffda88'][e.value],
-          masamune: e.value === 1 ? '#c582ff' : '#ff6550',
-          efrigid: '#83eaff',
-        }[e.hero];
-        if (skill.shape === 'line' || skill.shape === 'dash') {
-          ctx.globalAlpha = (1 - t) * 0.3;
-          this.line(a.x, a.y, b.x, b.y, e.value === 3 ? s * 2 : s * 0.72, c);
-          ctx.globalAlpha = 1 - t;
-          this.line(a.x, a.y, b.x, b.y, 5, c);
-          this.line(a.x, a.y, b.x, b.y, 1.8, '#fff6ce');
-          this.halo(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, s * 0.78, c);
-        } else {
-          const radius = skill.radius;
-          this.ring(e.b, radius, c, c + '24', 2);
-          this.ring(e.b, radius * (0.3 + 0.7 * t), c, '', 4);
-          for (let j = 0; j < 12; j++) {
-            const x = b.x + Math.sin(j * 2.41) * s * radius * 0.78,
-              y = b.y + Math.cos(j * 2.41) * s * radius * 0.63;
-            this.line(x + 9, y - s * 2 * (1 - t), x, y - s * 2 * (1 - t) + s * 0.6, 2, c);
-          }
-        }
-      } else if (e.kind === 'heal') {
-        this.halo(b.x, b.y, s * 0.95, '#5fffa4');
-        this.text('+' + e.value, b.x, b.y - t * 44 - 38, 16, '#7effad');
-      } else if (e.kind === 'hit') {
-        const mine = e.to === this.player.id;
-        if (e.from === this.player.id || mine) {
-          this.text(
-            String(e.value),
-            b.x + (mine ? -18 : 16),
-            b.y - t * 42 - 20,
-            mine ? 15 : 14,
-            mine ? '#ff9c84' : '#fff8be',
-          );
-        }
-        if (t < 0.35) this.halo(b.x, b.y, 12, color);
-      } else if (e.kind === 'gold') this.text('+' + e.value, b.x, b.y - 28 - t * 45, 16, gold);
-      else if (
-        e.kind === 'fall' ||
-        e.kind === 'level' ||
-        e.kind === 'recall' ||
-        e.kind === 'spawn'
-      ) {
-        const c = e.kind === 'level' ? gold : color;
-        this.ring(e.b, 0.5 + 1.9 * t, c, '', 2);
-        for (let i = 0; i < 10; i++)
-          this.halo(
-            b.x + Math.sin(i * 2.39) * s * t * 1.4,
-            b.y + Math.cos(i * 2.39) * s * t * 1.4 - t * 30,
-            5,
-            c,
-          );
-      }
-      ctx.globalAlpha = 1;
-      return t < 1;
-    });
+  private telegraph(u: Unit, now: number) {
+    if (!u.casting) return;
+    const { index, a, b, targetId } = u.casting;
+    const skill = heroes[u.hero].skills[index];
+    const t = sat((now - u.attackAt) / Math.max(1, Math.round(skill.castMs / STEP)));
+    const color = u.team !== this.player.team ? '#ff806a' : '#94f9ff';
+    const target = this.seen.has(targetId) ? this.game.get(targetId) : undefined;
+    const to = target ?? b;
+    const hawk = u.hero === 'fee' && index === 2;
+    const end = skill.shape === 'line' && !hawk ? towards(a, to, Math.min(1400, skill.range)) : to;
+    this.ctx.globalAlpha = u === this.player ? 1 : u.team === this.player.team ? 0.54 : 0.86;
+    guide(
+      this.ctx,
+      this.project(a),
+      this.scale,
+      a,
+      end,
+      hawk ? 'circle' : skill.shape,
+      skill.radius,
+      color,
+      u,
+      this.time,
+      t,
+    );
+    this.ctx.globalAlpha = 1;
+    if (u.hero === 'lancelot' && index === 3) judgment(this.magic, world(to), 6 * (1 - t ** 4), t);
   }
-  draw(dt: number) {
+
+  private inView = (p: Vec, r: number) =>
+    Math.abs(p.x - this.center.x / 100) < innerWidth / (2 * this.scale) + r &&
+    Math.abs(p.z - this.center.z / 100) < this.zoom * 0.625 + r;
+
+  private spells(now: number) {
+    const f = this.magic;
+    const g = this.game;
+    const p = this.player;
+    const marked = g.get(p.markTarget);
+    if (marked?.alive && p.markUntil > g.tick && this.seen.has(marked.id))
+      mark(f, marked, now / HZ);
+    for (const m of g.missiles) {
+      if (!this.inView(world(m.head), 8)) continue;
+      if (m.team !== p.team && !g.hasVision(p.team, m.head)) continue;
+      projectile(f, m, now, now - g.tick, m.team !== p.team);
+    }
+    for (const e of this.effects) {
+      const t = phase(e, now);
+      if (t >= 1) continue;
+      const moving = e.kind === 'attack' && this.seen.has(e.to) ? g.get(e.to) : undefined;
+      const target = world(moving ?? e.b);
+      if (!this.inView(target, 10) && !this.inView(world(e.a), 6)) continue;
+      impact(f, e, t, now, target);
+    }
+    if (this.click && this.pulse < 0.53) {
+      const t = this.pulse / 0.53,
+        pos = world(this.click),
+        r = 1.07 - 0.87 * t;
+      f.ink.band(pos, r, 0.085, mint, 1 - t);
+      f.pool(pos, r * 1.38, mint, 0.44 * (1 - t));
+      for (let i = 0; i < 4; i++) {
+        const angle = (i * Math.PI) / 2;
+        const point = { x: pos.x + Math.cos(angle) * r, y: 0.16, z: pos.z + Math.sin(angle) * r };
+        f.star(point, 0.28, mint, 1 - t);
+      }
+    }
+    f.finish(now / HZ);
+  }
+
+  private combatText(now: number) {
+    const ctx = this.ctx;
+    const places: { x: number; y: number }[] = [];
+    const pixel = clamp(this.scale / 34, 1.24, 0.86);
+    for (const e of this.effects) {
+      const t = phase(e, now);
+      if (t >= 1) continue;
+      const mine = e.to === this.player.id;
+      const damage = e.kind === 'hit';
+      if (damage && !mine && e.from !== this.player.id) continue;
+      const heal = e.kind === 'heal' && e.value > 0;
+      if (!damage && !heal && e.kind !== 'gold' && e.kind !== 'plate') continue;
+      const b = this.project(e.b, 1);
+      if (b.x < -60 || b.y < -10 || b.x > innerWidth + 60 || b.y > innerHeight + 115) continue;
+      const tint = heal
+        ? '#8bffba'
+        : !damage
+          ? gold
+          : e.dmgType === 'true'
+            ? '#ffffff'
+            : e.dmgType === 'magic'
+              ? '#dfb4ff'
+              : mine
+                ? '#ff907d'
+                : '#ffd072';
+      const value = heal
+        ? '+' + e.value
+        : e.kind === 'gold'
+          ? '+' + e.value + 'g'
+          : e.kind === 'plate'
+            ? 'Plate Broken!'
+            : String(e.value) + (e.crit ? '!' : '');
+      const emphasis = e.crit || e.value > 190;
+      const size = (emphasis ? 18 : damage ? 14 : 15) * pixel;
+      const x = b.x + (mine ? -1 : 1) * (damage ? 24 + t * 15 : 0) * pixel;
+      let y = b.y - pixel * (18 + 41 * t + 9 * Math.sin(t * Math.PI));
+      for (const box of places)
+        if (Math.abs(box.x - x) < 42 * pixel && Math.abs(box.y - y) < size + 1)
+          y = box.y - size - 1;
+      places.push({ x, y });
+      places.sort((a, b) => b.y - a.y);
+      ctx.globalAlpha = sat((1 - t) * 3.1);
+      this.text(value, x, y, Math.round(size * (1 + Math.max(0, 0.22 - t))), tint);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  draw(dt: number, fraction = 0) {
+    const now = this.game.tick + Math.min(1, fraction);
     this.time += dt;
+    this.pulse += dt;
+    this.worldMap.update(this.time);
     const p = this.player;
     if (this.follow) {
       const a =
@@ -621,6 +808,13 @@ export class BattleView {
       this.center.x += (p.x - this.center.x) * a;
       this.center.z += (p.z - this.center.z) * a;
     }
+    const gap = this.targetZoom - this.zoom;
+    if (gap !== 0 && dt > 0) {
+      this.zoom =
+        this.reducedMotion.matches || Math.abs(gap) < 0.01
+          ? this.targetZoom
+          : this.zoom + gap * (1 - Math.exp(-19 * dt));
+    }
     if (this.prevZoom !== this.zoom) {
       this.prevZoom = this.zoom;
       this.scale = innerHeight / this.zoom;
@@ -629,40 +823,68 @@ export class BattleView {
       this.camera.top = this.zoom / 2;
       this.camera.bottom = -this.camera.top;
       this.camera.updateProjectionMatrix();
+      const extent = Math.ceil(Math.hypot(this.camera.right, this.zoom / 1.6) + 5);
+      const shadow = this.sun.shadow.camera;
+      shadow.left = shadow.bottom = -extent;
+      shadow.right = shadow.top = extent;
+      shadow.updateProjectionMatrix();
     }
     const x = this.center.x / 100,
       z = this.center.z / 100;
     this.camera.position.set(x, 80, z + 60);
     this.camera.lookAt(x, 0, z);
-    const sx0 = Math.round(x),
-      sz0 = Math.round(z);
-    this.sun.position.set(sx0 + 38, 57, sz0 - 24);
-    this.sun.target.position.set(sx0, 0, sz0);
+    const target = this.sun.target.position.set(x, 0, z);
+    // Keep the light anchored to its own texel grid when following a unit.
+    const texel = (2 * this.sun.shadow.camera.right) / this.sun.shadow.mapSize.x;
+    for (const axis of [this.lightRight, this.lightUp]) {
+      const distance = axis.dot(target);
+      target.addScaledVector(axis, Math.round(distance / texel) * texel - distance);
+    }
+    this.sun.position.copy(target).addScaledVector(this.lightDirection, 100);
     const ctx = this.ctx;
     ctx.clearRect(0, 0, innerWidth, innerHeight);
+    this.magic.begin();
+    fields(this.magic, this.game, p, now, this.inView);
+
     for (const u of this.game.units) {
       const v = this.visuals.get(u.id)!,
         m = v.root;
-      if (!m.visible) continue;
+      m.visible = v.shadow.visible = false;
+      if (!v.shown) continue;
+      if (u.casting) this.telegraph(u, now);
       const { x: sx, y: sy } = this.project(u);
-      if (sx < -165 || sy < -120 || sx > innerWidth + 165 || sy > innerHeight + 330) {
+      const margin = (u.structure || u.kind === 'monster' ? 10 : 5) * this.scale;
+      if (sx < -margin || sy < -margin || sx > innerWidth + margin || sy > innerHeight + margin) {
         m.position.set(u.x / 100, 0, u.z / 100);
         v.shadow.position.set(m.position.x, 0.04, m.position.z);
         continue;
       }
+      m.visible = true;
+      v.shadow.visible = u.alive;
       if (u.structure) {
         const gem = m.getObjectByName('gem')!,
           orbit = m.getObjectByName('orbit')!;
         gem.rotation.y = this.time * 0.76;
         gem.position.y = orbit.position.y + 0.14 * Math.sin(this.time * 2 + u.id);
-        orbit.rotation.set(1.21, this.time, 0.2);
+        orbit.rotation.set(0.44, this.time * 0.54, 0.16, 'YXZ');
         const loc = this.project(u, gem.position.y * m.scale.y);
         if (
           u.kind === 'tower' &&
           p.team !== u.team &&
-          Math.hypot(p.x - u.x, p.z - u.z) < u.range + 300
-        )
-          this.ring(u, u.range / 100, enemy + '99', enemy + '0c');
+          Math.hypot(p.x - u.x, p.z - u.z) < u.range + u.radius + 320
+        ) {
+          const danger = u.targeting(p);
+          this.ring(
+            u,
+            (u.range + u.radius + p.radius) / 100,
+            danger ? '#ff5149' : enemy + '99',
+            danger ? '#ff3d3222' : enemy + '0c',
+            danger ? 2.7 : 1.6,
+          );
+          if (danger) {
+            towerLock(this.magic, world(u, gem.position.y * m.scale.y), world(p), now);
+          }
+        }
         ctx.globalCompositeOperation = 'lighter';
         ctx.globalAlpha = 0.35;
         this.halo(
@@ -677,26 +899,51 @@ export class BattleView {
         const a = 1 - Math.exp(-25 * dt);
         m.position.x += (u.x / 100 - m.position.x) * a;
         m.position.z += (u.z / 100 - m.position.z) * a;
-        const delta = Math.atan2(u.dx, u.dz) - m.rotation.y;
-        if (u.dx || u.dz)
+        if (u.eSpinTicks > 0) {
+          m.rotation.y += dt * 22; // Garen Judgment rapid spin!
+        } else if (u.dx || u.dz) {
+          const delta = Math.atan2(u.dx, u.dz) - m.rotation.y;
           m.rotation.y += Math.atan2(Math.sin(delta), Math.cos(delta)) * (1 - Math.exp(-17 * dt));
-        const since = this.game.tick - u.attackAt;
+        }
+        const acting = now < u.recoverAt;
+        const before = now < u.releaseAt;
+        const phase = before
+          ? (now - u.attackAt) / Math.max(1, u.releaseAt - u.attackAt)
+          : (now - u.releaseAt) / Math.max(1, u.recoverAt - u.releaseAt);
+        m.position.y = 0;
         if (v.actor) {
+          v.actor.illuminate(u, now, this.reducedMotion.matches);
+          v.trail?.draw(this.magic, m.position, now);
           if (!u.alive) v.actor.play('die', 1.25);
-          else if (since < 12) v.actor.play('attack', 2.5, v.attack !== u.attackAt);
-          else v.actor.play(v.moving ? 'move' : 'idle', v.moving ? 1.25 : 1);
-          v.actor.mixer.update(dt);
+          else if (u.stasis > 0) v.actor.mixer.update(0);
+          else if (acting && (before || !v.moving)) {
+            const contact = heroes[u.hero].contact;
+            v.actor.strike(
+              before ? phase * contact : contact + phase * (1 - contact),
+              v.attack !== u.attackAt,
+            );
+          } else v.actor.play(v.moving ? 'move' : 'idle', v.moving ? u.moveSpeed / 300 : 1);
+          if (u.stasis === 0) v.actor.mixer.update(dt);
           v.attack = u.attackAt;
-          if (u.alive) {
-            if (u.recall) this.ring(u, 1.4 + Math.sin(this.time * 5) * 0.25, ally, '#38c9ff38', 3);
-          }
+          if (u.alive)
+            enchant(
+              this.magic,
+              u,
+              { x: m.position.x, y: 0.12, z: m.position.z },
+              now,
+              m.rotation.y,
+            );
         } else {
-          m.position.y = v.moving ? Math.abs(Math.sin(this.time * 11 + u.id)) * 0.15 : 0;
-          m.rotation.x = since < 4 ? 0.27 : 0;
+          if (v.moving) v.step += (dt * u.moveSpeed) / (u.troop === 'siege' ? 47 : 29);
+          const windup = acting && before ? Math.sin(Math.PI * phase) : 0;
+          const hit = acting ? (before ? Math.max(0, phase * 5 - 4) : (1 - phase) ** 2) : 0;
+          pose(m, u, v.step, v.moving, this.time, windup, hit);
         }
       }
-      v.shadow.position.set(m.position.x - 0.09, 0.034, m.position.z + 0.04);
+      v.shadow.position.set(m.position.x - 0.09, 0.065, m.position.z + 0.04);
     }
+
+    this.spells(now);
     this.renderer.render(this.scene, this.camera);
     if (p.hp < p.max * 0.42) {
       const gradient = ctx.createRadialGradient(
@@ -713,9 +960,18 @@ export class BattleView {
       ctx.fillRect(0, 0, innerWidth, innerHeight);
     }
     this.preview();
-    this.fx(dt);
+    this.combatText(now);
     this.occupied = [];
-    for (const u of this.game.units) this.label(u);
-    this.drawMini();
+    for (const u of this.game.units) this.label(u, now);
+    this.chart.draw(
+      this.mini,
+      this.game,
+      p,
+      this.seen,
+      this.mist,
+      this.center,
+      (innerWidth / this.scale) * 50,
+      this.zoom * 62.5,
+    );
   }
 }

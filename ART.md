@@ -1,6 +1,44 @@
 # Pridefall art
 
-Each [hero folder](assets/heroes/) contains the supplied hand-painted `portrait.webp` and animated GLB. The game uses the portrait files directly. The built-in imagegen tool generated the landscape and two ability sheets using the prompts below.
+Each [hero folder](assets/heroes/) contains the supplied hand-painted `portrait.webp` and animated GLB. The game uses the portrait files directly. The built-in ImageGen tool generated the landscapes, hero panel and ability sheets using the prompts below.
+
+## Hero selection and interface
+
+[The gallery](src/ui/gallery.css) aligns the camera with the painted dais. Keep the desktop and portrait anchors in sync with [the gallery camera](src/render/gallery.ts). Heroes stay idle while players inspect their abilities. The [oak boards](public/oak.svg), [crossed blades](public/duel.svg) and [shields](public/alliance.svg) are original SVG artwork. The interface uses locally bundled Lilita One, Luckiest Guy and Manrope.
+
+### [Painted valley](public/highmeadow.png)
+
+Use case: stylized-concept. Paint an original 16:9 landscape background asset (2048x1152) for a cheerful high-end tower defense fantasy game hero selection screen. Edge-to-edge clean digital illustration with the joyful exaggerated shapes, confident tapered outlines, luminous layered aerial perspective and saturated painterly cartoon colors of a classic mobile fantasy adventure game. No UI or characters. The camera is low, looking horizontally across a hilltop into a sweeping royal valley in perfect weather. Very important precise composition for gameplay: an EMPTY broad low circular dais of chunky irregular pale golden stone slabs, thin turquoise and gold inlay and grass tufts around its sides occupies the near foreground. Its top is a very flat foreshortened ellipse centered at 62% of the image width and 74% of the image HEIGHT, from x=38% to x=86%, from y=67% to y=81%, seen from a very low angle. The top of the dais is blank and level, a future 3D hero stands there. No steps, objects or props in front of it. Keep a quiet open softly luminous blue sky and distant soft pale blue hills for contrast immediately behind that standing hero (x=48%-73%, y=8%-67%). Large distant storybook castle on a bluff at far RIGHT x=88% with ivory walls, a cluster of spires with conical cobalt roofs, red pennants, huge stone arches and a waterfall descending into a winding turquoise river far below. A tiny red roof windmill among rolling lime-green fields near x=36%, puffy white clouds with sunlit edges. Rich rounded dark green oak leaves, twisting trunk and pine trees along the left edge frame the bright valley. A few daisies, berries and tall grass in the corners along the bottom. Vibrant and inviting, warm morning sunlight, beautiful attention to detail. Landscape ONLY. Absolutely no text, NO letters, NO people, no heroes, no logo, no borders or interface, no stairs, no animals, no buttons, no popups.
+
+### [Parchment with transparent background](public/chronicle.png)
+
+Use case: stylized-concept. Make a single clean cutout of a hand-painted, blank character info panel for a polished cartoon medieval fantasy tower defense game UI. Transparent PNG, SQUARE canvas, orthographic front view. No scene, no words or text, no logo, no symbols. The whole polished game prop fills the square canvas nearly to the edges leaving a small transparent margin. It is a nearly SQUARE upright wooden framed parchment board. An empty smooth warm pale ivory-gold sheet of parchment filling 88% of its surface with slightly irregular edges, little nicks and a few pale weathering marks only near edges. Leave the whole center from 12% to 88% both ways perfectly empty and very light cream. A chunky, narrow frame of warm chestnut timber with carved grain, bevelled corners, gold bands with brass domed rivets and dark espresso cartoon ink outlines fitted around it. Around the bottom corners just a few tiny lush green leaves and acorns. Across the very top edge, a completely blank BRIGHT RED cloth ribbon banner with a broad flat center and very short folded fishtail ends which should stick out a little bit at left and right. Banner is about 18% of total image height, slightly curved, edged in deep scarlet with thin bright orange highlights. This will be used as a text box later. No title, lettering, icons, gemstones, stars, markings, animals, people, numbers, no UI mockup. High production quality, cheerful and punchy, saturated colors, rich painterly cartoon 3D shading and bold outlines, readable forms, light source top left. Isolate on fully transparent background.
+
+## Sound effects
+
+The Sound plugin generated a sequence of isolated fantasy combat effects. [The mono source](assets/audio/foley.flac) contains the recorded transients, including feathers, a hawk call, water, blades and rubble. [The sound design script](scripts/build-sounds.mjs) trims and layers them with original filtered noise, resonance, pitch sweeps and short reflections. Run `node scripts/build-sounds.mjs` with FFmpeg installed to update [the MP3 bank](assets/audio/battle.mp3) and [its sample offsets](src/ui/soundBank.ts). The regular game build uses the committed bank directly.
+
+[Combat sounds](src/ui/combatSound.ts) follow the same events as the spell effects. Recasts, pulses and landings have separate triggers. [The mixer](src/ui/sound.ts) uses one decoded buffer, stereo panning, a 16-voice limit and compression. Mute clears scheduled sounds.
+
+## Battlefield models
+
+[Sculpt](src/render/sculpt.ts) builds vertex-painted meshes from tapered sections, creased plates and bevelled rings. Each rigid part shares one material with per-vertex controls for metallic highlights and emitted light. [Troops](src/render/troops.ts), [jungle creatures](src/render/wildlife.ts), [epic monsters](src/render/epics.ts) and [buildings](src/render/structures.ts) are reusable templates. Keep the feet at ground level and face mobile units toward +Z. [Motion](src/render/motion.ts) animates named parts around their local pivots.
+
+The [landscape](src/render/landscape.ts) combines a painted ground atlas, animated water, [instanced vegetation](src/render/forest.ts) and [landmarks](src/render/landmarks.ts). Only team decorations rotate with the local player's side. Camp locations, visibility and movement use the same world coordinates for both teams.
+
+[Tree placement](src/render/woodland.ts) uses a fixed seed so both teams see the same forest. The grove boundaries in [the map](src/game/map.ts) control pathfinding. Firs, rowans and oaks grow inside those groves or beyond the playable edge. Treetop clearance accounts for the camera angle. Wind uses the same clock and branch weights for foliage and shadows.
+
+## Spell effects
+
+[Radiance](src/render/radiance.ts) draws the solid shapes and soft light of combat spells in two reusable meshes. Both test against scene depth. Define shapes in [spellArt](src/render/spellArt.ts) in world units, with 100 game units per world unit. Use [guides](src/render/guides.ts) for aiming and windup outlines. The interface draws those outlines and the health bars above the scene.
+
+[Impacts](src/render/impacts.ts) samples visible combat events each simulation tick. Give each event a duration in seconds and draw its animation from the elapsed fraction. For effects that can end early, such as shields, recall and smoke, [enchantments](src/render/enchantments.ts) reads the live unit and zone state. The [selection seal](src/render/attunement.ts) uses its own clock and hero palette.
+
+[The minimap](src/render/minimap.ts) crops the terrain atlas and fog to the playable region, then uses the tree placements to draw the forest canopy. Hero portraits respect the battlefield visibility set. [Smite](public/smite.svg), [Recall](public/recall.svg) and the [wings on the results screen](public/wing.svg) use original SVG artwork.
+
+## Pridefall countryside
+
+The sandy paths, windmills and stone archers take inspiration from the [World 1 grassland and forest scenes in Realm Defense](https://m-s-y.com/en/app/review/realm-defense/). The game builds its own [village meshes](src/render/village.ts) and paints the roads on the terrain atlas. The [site list](src/render/woodland.ts) places the mills, cottages, archers and freestanding banners beyond the playable boundary and reserves room for them in the outer forest. Only the sails turn, using the match clock.
 
 ## [public/overlook.png](public/overlook.png)
 
@@ -13,3 +51,22 @@ Create a perfectly aligned sprite atlas for an original fantasy video game. Wide
 ## [public/abilities-extra.png](public/abilities-extra.png)
 
 Create an original fantasy video game skill sprite atlas. Wide 4:3 landscape. EXACTLY TWELVE painted square skill icons arranged edge to edge as a perfectly regular grid of 4 equal columns by 3 equal rows. Seamless grid, every cell square with rich dark full bleed background, absolutely NO gutters, no gaps, no borders, no lettering or text. One independent illustration per cell. Bright heroic high contrast digitally painted miniatures, dynamic magic, vivid jewel colors and strong recognizable silhouettes. Each subject centered and fills the square. TOP row from left to right: 1. luminous rose pink heart-shaped energy missile flying diagonally up right with a flowing comet trail on dark violet. 2. A healing radiance shaped like a white lotus in glowing jade and pink light. 3. An elegant pale violet butterfly wing shield with sparkling stars on deep indigo. 4. golden halo with a shining rose star in the center and a pair of outstretched white wings. MIDDLE row from left to right: 1. sharp katana making an intense scarlet crescent slash on charcoal black. 2. dark ninja mask in purple mist, white glowing eyes. 3. fiery red shuriken flying with sharp motion trails on black. 4. three bright crossed golden sword cuts in explosive red sparks. BOTTOM row from left to right: 1. single long jagged spear of ice flying up to the right with streaks of light cyan. 2. sharp blue ice crystals erupting from the ground in deep blue. 3. brilliant aqua shield made of faceted ice. 4. glowing white six-point snowflake against a magical swirling blue blizzard. Distinct large subjects readable at 64px. All 12 square compositions are the same size. EXACTLY 4 COLUMNS 3 ROWS. No margin or labels.
+
+## [public/items.png](public/items.png)
+
+The built-in imagegen tool generated this shop atlas from the following prompt.
+
+Create one square 1:1 sprite atlas of fantasy equipment icons for an original alpine kingdom action RPG. Precisely FOUR equal columns by FOUR equal rows, 16 perfectly square icons packed edge to edge like a chessboard. No borders, frames, gaps or margins. Each cell is a separate full-bleed, rich dark colored painterly background with a single centered item, strongly silhouetted with bright magical highlights and bold brushwork. Gorgeous hand-painted miniature fantasy inventory art with gleaming metal bevels, rich gem colors, dynamic rim light, readable at tiny scale. Each object's entire silhouette stays inside its square with a little breathing room.
+Row 1 left to right: a slim silver sword with blue glints, an oak wood and bronze shield with green leaves, a brown leather boot with turquoise wing, a floating lavender diamond crystal.
+Row 2 left to right: a gold archer's glove with a cyan streak behind, a sunstone pendant with a large orange gem, a brilliant emerald and gold recurve bow, a massive dark steel knight helmet with gold horns on deep blue.
+Row 3 left to right: a radiant rose pink lotus chalice, a curved crimson dagger with smoky red trail, a glacial silver scepter tipped with a bright icy blue star, a steel plated boot with brass trim.
+Row 4 left to right: a vivid green enchanted boot with white feathered wings, a broad blazing golden greatsword, a violet spell book with a lightning bolt, a round green thorn and vine buckler.
+Strict 4x4 alignment. No text, numbers, letters, faces, watermarks, interface elements or characters.
+
+## [public/items-extra.jpg](public/items-extra.jpg)
+
+A second 4x4 dark painterly fantasy equipment sprite atlas generated with the image-generator tool to cover League of Legends consumables, starter items, components, boots, and iconic legendaries:
+Row 1: Health Potion, Doran's Ring, Ruby Crystal, Sapphire Crystal.
+Row 2: B.F. Sword, Pickaxe, Cloak of Agility, Amplifying Tome.
+Row 3: Chain Vest, Null-Magic Mantle, Zhonya's Hourglass, Rabadon's Deathcap.
+Row 4: Black Cleaver, Spirit Visage, Sorcerer's Shoes, Mercury's Treads.

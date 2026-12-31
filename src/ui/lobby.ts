@@ -8,6 +8,7 @@ import { online, tabs } from '../net/transport';
 import type { Lockstep } from '../net/lockstep';
 import { el, dialog, notice, dismiss } from './common';
 import { icon } from './icons';
+import { readPreference, savePreference } from './preferences';
 
 export class Lobby {
   room?: Room;
@@ -52,7 +53,7 @@ export class Lobby {
     refresh();
     const player = el<HTMLInputElement>('#player'),
       code = el<HTMLInputElement>('#code');
-    player.value = localStorage.getItem('veilfall-name') || 'Player';
+    player.value = readPreference('veilfall-name') || 'Player';
     const enter = (create: boolean) => {
       const name = player.value.trim(),
         key = code.value.trim().toUpperCase();
@@ -64,7 +65,7 @@ export class Lobby {
         notice('Enter the six-character room code.');
         return;
       }
-      localStorage.setItem('veilfall-name', name);
+      savePreference('veilfall-name', name);
       void this.connect(create ? makeCode() : key, create, name, hero);
     };
     el('#create').onclick = () => enter(true);

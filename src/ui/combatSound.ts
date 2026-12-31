@@ -1,0 +1,141 @@
+import { HZ } from '../game/commands';
+import type { Game, Unit } from '../game/game';
+import { heroes, type HeroId } from '../game/heroes';
+import { clamp, near, type Point } from '../game/map';
+import type { regions } from './soundBank';
+import type { Animation } from '../render/impacts';
+
+export type SoundId = keyof typeof regions;
+export type Travel = { pan: number; seconds: number };
+// Keep each release addressable by the same index as its key on the hotbar.
+export const abilities = {
+  fee: ['focus', 'volley', 'hawk', 'arrow'],
+  lancelot: ['draw', 'guard', 'whirl', 'justice'],
+  azura: ['note', 'lotus', 'beat', 'encore'],
+  masamune: ['knives', 'shroud', 'star', 'dash'],
+  efrigid: ['shard', 'ring', 'claw', 'tomb'],
+} as const satisfies Record<HeroId, readonly [SoundId, SoundId, SoundId, SoundId]>;
+const attacks = {
+  fee: 'bow',
+  lancelot: 'steel',
+  azura: 'spark',
+  masamune: 'slice',
+  efrigid: 'icicle',
+} as const;
+export type PlaySound = (
+  id: SoundId,
+  gain: number,
+  pan: number,
+  pitch: number,
+  travel?: Travel,
+) => void;
+
+function release(g: Game, e: Animation, hero: HeroId): SoundId {
+  if (e.landing) return 'flower';
+  if (hero === 'masamune') {
+    if (e.value === 2 && e.to !== e.from) return 'return';
+    if (e.value === 3 && !g.get(e.from)?.r2Until) return 'execute';
+  }
+  if (hero === 'efrigid' && e.value === 2 && near(e.a, e.b, 1)) return 'blink';
+  return abilities[hero][e.value];
+}
+
+// Match feedback follows simulation ticks, including between rendered frames.
+// Keep the listener with the camera, but always acknowledge the player's inputs.
+export class CombatSound {
+  private danger = false;
+  private recalling = false;
+  private lastImpact = -10;
+
+  tick(g: Game, player: Unit, events: readonly Animation[], center: Point, play: PlaySound) {
+    const emit = (
+      id: SoundId,
+      where: Point,
+      volume: number,
+      mine: boolean,
+      pitch = 1,
+      travel?: Travel,
+    ) => {
+      const dx = (where.x - center.x) / 1500;
+      const d = Math.hypot(dx, (where.z - center.z) / 1300);
+      const fade = mine ? 1 : Math.max(0, 1 - d * 0.59) ** 1.4;
+      if (fade < 0.05) return;
+      play(id, volume * fade, clamp(dx, 0.86) * (mine ? 0.56 : 1), pitch, travel);
+    };
+    // Windup is intentionally short and quiet. The real release only plays if
+    // the cast succeeds. No wall-clock timers survive an interrupt or pause.
+    for (const u of g.heroes) {
+      if (u.attackAt !== g.tick || u.casting?.index !== 3 || !g.visible(player.team, u)) continue;
+      const id =
+        u.hero === 'lancelot'
+          ? 'charge'
+          : u.hero === 'efrigid'
+            ? 'freeze'
+            : u.hero === 'azura'
+              ? 'rise'
+              : undefined;
+      if (id) emit(id, u, u === player ? 0.56 : 0.31, u === player);
+    }
+    for (const e of events) {
+      if (e.start !== g.tick) continue;
+      const mine = e.from === player.id,
+        incoming = e.to === player.id;
+      const voice = mine ? 1 : e.ally ? 0.37 : 0.61;
+      const pitch = 1 + 0.035 * Math.sin(g.tick * 2.37 + e.from * 6.34);
+      if (e.kind === 'cast' && e.hero) {
+        const at =
+          e.landing || (e.value === 3 && (e.hero === 'lancelot' || e.hero === 'efrigid'))
+            ? e.b
+            : e.a;
+        const id = release(g, e, e.hero);
+        // Follow the horizontal component of the actual flight. Limit the
+        // stereo movement of global shots to the first part of their path.
+        const speed = heroes[e.hero].skills[e.value].projectile;
+        const dx = e.b.x - e.a.x,
+          dz = e.b.z - e.a.z;
+        const distance = Math.hypot(dx, dz);
+        let travel: Travel | undefined;
+        if (speed && distance > 0 && !e.landing && id !== 'return') {
+          const seconds = Math.min(0.62, distance / speed);
+          const x = e.a.x + (dx * seconds * speed) / distance;
+          travel = { seconds, pan: clamp((x - center.x) / 1500, 0.78) };
+        }
+        emit(id, at, voice, mine, pitch, travel);
+      } else if (e.kind === 'attack') {
+        if (e.hero) emit(e.flurry ? 'flurry' : attacks[e.hero], e.a, voice * 0.63, mine, pitch);
+        else if (e.source === 'tower' && g.hasVision(player.team, e.a))
+          emit('tower', e.a, incoming ? 0.59 : 0.3, false, pitch);
+      } else if (e.kind === 'hit' && (incoming || mine) && g.tick - this.lastImpact >= 2) {
+        this.lastImpact = g.tick;
+        const id = incoming
+          ? 'hurt'
+          : e.crit
+            ? 'critical'
+            : e.hero === 'efrigid' || (e.hero === 'fee' && e.dmgType === 'magic')
+              ? 'iceBreak'
+              : 'hit';
+        emit(id, e.b, 0.24 + Math.min(0.39, e.value / 580), true, pitch);
+      } else if (e.kind === 'heal' && incoming && e.value > 40) emit('restore', e.b, 0.37, true);
+      else if (e.kind === 'smite') emit('smite', e.b, voice, mine);
+      else if (e.kind === 'fall') {
+        if (e.victim === 'hero' && (mine || incoming)) play(incoming ? 'death' : 'kill', 1, 0, 1);
+        else if (e.victim === 'tower' || e.victim === 'core' || e.victim === 'inhibitor')
+          emit('sunder', e.b, 0.9, mine);
+      } else if (mine && (e.kind === 'spawn' || e.kind === 'recall'))
+        play(e.kind === 'spawn' ? 'summon' : 'arrive', 0.78, 0, 1);
+    }
+    // Judgment pulses are separate damage ticks. Cancelling stops the next sweep.
+    for (const e of g.effects) {
+      if (e.kind !== 'spin') continue;
+      const u = g.get(e.from);
+      if (u && g.visible(player.team, u))
+        emit('spin', u, u === player ? 0.6 : 0.29, u === player, 1 + 0.07 * Math.sin(g.tick));
+    }
+    const danger = g.towers.some((t) => t.targeting(player));
+    if (danger && !this.danger) play('alarm', 0.83, 0, 1);
+    this.danger = danger;
+    if (player.recall && (!this.recalling || player.recall % HZ === 0))
+      play('recall', 0.42, 0, 1.42 - (0.55 * player.recall) / player.recallDuration);
+    this.recalling = player.recall > 0;
+  }
+}

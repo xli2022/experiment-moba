@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80">
+  <defs>
+    <g id="blade" stroke="#381c1d" stroke-width="3.6" stroke-linejoin="round">
+      <path d="m14 69 17-18-5-5L8 63z" fill="#a35924"/>
+      <path d="M23 46 56 9 75 4l-7 20-36 32z" fill="#fff"/>
+      <path d="M27 50 71 8l-7 14-33 31z" stroke="none" fill="#a1cae1"/>
+      <path d="m12 41 9-3 18 19-2 10-6-9-11-11z" fill="#ffe474"/>
+      <path d="M5 60q-6 7 4 14l8-4-6-11z" fill="#ffb028"/>
+      <path d="m20 48 7-5 7 7-8 8z" fill="#32deff"/>
+    </g>
+  </defs>
+  <use href="#blade" transform="translate(80 0) scale(-1 1)"/>
+  <use href="#blade"/>
+</svg>

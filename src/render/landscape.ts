@@ -1,13 +1,12 @@
+import { motes } from './aura';
+import { campDefs } from '../game/jungle';
 import * as T from 'three';
-import { bases, groves, lanes, routePoint } from '../game/map';
-export const teamColors = ['#42deff', '#ff5867'];
-export const MAP_SIZE = 144;
-function randomSource(seed: number) {
-  return () => {
-    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-}
+import { bases, fountains, groves, lanes, LIMIT, nexusTurrets, routePoint } from '../game/map';
+import { Scenery } from './forest';
+import { inCamp, inBase, nearSite, sites, woodland } from './woodland';
+import { MAP_SIZE, terrainMaterials } from './surface';
+import { landmarks } from './landmarks';
+import { randomSource } from './pattern';
 export function canvas(w: number, h = w) {
   const c = document.createElement('canvas');
   c.width = w;
@@ -16,14 +15,18 @@ export function canvas(w: number, h = w) {
 }
 
 function paintGround() {
-  const c = canvas(3072),
+  const c = canvas(4096),
+    mask = canvas(1024),
+    water = mask.getContext('2d')!,
     ctx = c.getContext('2d')!,
     k = c.width / MAP_SIZE,
     r = randomSource(6734);
+  water.translate(mask.width / 2, mask.height / 2);
+  water.scale(mask.width / MAP_SIZE, mask.height / MAP_SIZE);
   ctx.translate(c.width / 2, c.width / 2);
   ctx.scale(k, k);
-  ctx.fillStyle = '#347963';
-  ctx.fillRect(-72, -72, 144, 144);
+  ctx.fillStyle = '#619c49';
+  ctx.fillRect(-108, -108, 216, 216);
   const circle = (x: number, y: number, radius: number, color: string) => {
     ctx.fillStyle = color;
     ctx.beginPath();
@@ -43,39 +46,42 @@ function paintGround() {
     ctx.stroke();
   };
   // Larger areas of cool shade under the canopy, stippled sunlit grass between.
-  for (let i = 0; i < 790; i++)
+  for (let i = 0; i < 1150; i++)
     halo(
-      r() * 106 - 53,
-      r() * 106 - 53,
-      2 + r() * 9,
-      ['#b1c85880', '#083d48a1', '#bdd77675', '#1237547a'][i % 4],
+      r() * 164 - 82,
+      r() * 164 - 82,
+      2.5 + r() * 11,
+      ['#b6cd5894', '#207253ab', '#bed86483', '#245e5294'][i % 4],
     );
-  for (let i = 0; i < 42000; i++) {
-    const x = r() * 103 - 51.5,
-      y = r() * 103 - 51.5;
-    circle(x, y, 0.03 + r() ** 2 * 0.34, i % 3 ? '#e2e66b15' : '#042f4121');
+  for (let i = 0; i < 31000; i++) {
+    const x = r() * 158 - 79,
+      y = r() * 158 - 79;
+    circle(x, y, 0.04 + r() ** 2 * 0.17, i % 3 ? '#e2e66b17' : '#042f4118');
   }
-  // Shallow river with broken highlights and boulders.
-  const river = (z: number) => z + 1.25 * Math.sin(z * 0.34);
-  ctx.beginPath();
-  for (let z = -55; z < 56; z += 0.25) ctx.lineTo(river(z), z);
-  for (const [color, w] of [
-    ['#244b3b60', 10.9],
-    ['#597c54', 9.5],
-    ['#84b791', 8.3],
-    ['#4aa9a0', 7.9],
-    ['#328f94', 6.8],
-    ['#267888', 5.7],
-    ['#277182', 3.4],
-  ] as const)
-    stroke(color, w);
-  for (let i = 0; i < 1100; i++) {
-    const z = r() * 94 - 47,
-      x = river(z) + (r() - 0.5) * 10;
-    ctx.beginPath();
-    ctx.moveTo(x, z);
-    ctx.lineTo(x + 0.09 + r() * 0.73, z - 0.035);
-    stroke(i % 2 ? '#a7f9d55c' : '#73dddf69', 0.02 + r() * 0.065);
+  const river = new Path2D();
+  for (let z = -85; z < 86; z += 0.3) river.lineTo(bank(z), z);
+  water.strokeStyle = 'white';
+  water.lineWidth = 9.3;
+  water.stroke(river);
+  for (const [color, width] of [
+    ['#183a4377', 12.2],
+    ['#627b53', 10.8],
+    ['#abb887', 9.84],
+    ['#73c0a4', 9.47],
+    ['#44b09d', 8.96],
+    ['#329d99', 8.24],
+    ['#1d878c', 7.51],
+    ['#167480', 6.64],
+    ['#146679', 5.48],
+    ['#155e75', 4.35],
+  ] as const) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.stroke(river);
+  }
+  for (let i = 0; i < 470; i++) {
+    const z = r() * 146 - 73;
+    halo(bank(z) + (r() - 0.5) * 10, z, 0.5 + r() * 2, i % 2 ? '#2ecfbb4c' : '#12305243');
   }
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
@@ -93,59 +99,128 @@ function paintGround() {
     ctx.closePath();
     ctx.fillStyle = colors[Math.floor(r() * colors.length)];
     ctx.fill();
-    stroke('#eef1b132', 0.045);
-  }
-  const earth = ['#9c9880', '#a4a080', '#938e75', '#a99c80', '#9f9b85', '#a6a286'];
-  const paving = ['#607b80', '#708885', '#7a918a', '#748987', '#7f948a', '#6c8283'];
-  for (const lane of lanes) {
+    stroke('#1b383a52', 0.052);
     ctx.beginPath();
-    for (const p of lane) ctx.lineTo(p.x / 100, p.z / 100);
-    for (const [col, w] of [
-      ['#9fbd5c28', 9.8],
-      ['#a4b75b44', 8.6],
-      ['#909f59a8', 7.8],
-      ['#b0af6d8f', 7.2],
-      ['#908d69', 6.4],
-      ['#827e67', 5.6],
-    ] as const)
-      stroke(col, w);
-    for (let j = 1; j < lane.length; j++) {
-      const a = lane[j - 1],
-        b = lane[j],
-        len = Math.hypot(b.x - a.x, b.z - a.z) / 100;
-      ctx.save();
-      ctx.translate(a.x / 100, a.z / 100);
-      ctx.rotate(Math.atan2(b.z - a.z, b.x - a.x));
-      for (let row = -3; row <= 3; row++) {
-        for (let x = -r(); x < len;) {
-          const w = 0.54 + r() * 0.95;
-          if (r() > (Math.abs(row) === 3 ? 0.52 : 0.035)) {
-            stone(x, row * 0.88 - 0.42, w - 0.04, 0.83, earth);
-          }
-          x += w;
-        }
+    ctx.moveTo(x + 0.026, y + h * 0.69);
+    ctx.lineTo(x + 0.045, y + h * 0.21);
+    ctx.lineTo(x + w * 0.15, y + 0.097);
+    ctx.lineTo(x + w * 0.86, y + 0.073);
+    stroke('#fff7ce62', 0.051);
+    if (r() < 0.22) {
+      const p = x + w * (0.35 + r() * 0.46);
+      ctx.beginPath();
+      ctx.moveTo(p, y + h);
+      ctx.lineTo(p - 0.13, y + h * 0.74);
+      ctx.lineTo(p - 0.09, y + h * 0.71);
+      ctx.lineTo(p - 0.171, y + h * 0.54);
+      stroke('#25363759', 0.032);
+    }
+  }
+  const paving = ['#687984', '#7b8a91', '#859391', '#788894', '#86949a', '#6e8184'];
+  for (const lane of lanes) {
+    // The road meanders between landmarks, meeting the movement line at
+    // every tower and crossing. Only the painted shoulders change shape.
+    const road = new Path2D();
+    const segments = lane.slice(1).map((p, i) => {
+      const prev = lane[i];
+      const x = prev.x / 100,
+        z = prev.z / 100;
+      const length = Math.hypot(p.x - prev.x, p.z - prev.z) / 100;
+      const a = Math.atan2(p.z - prev.z, p.x - prev.x);
+      const bend = (r() < 0.5 ? -1 : 1) * Math.min(0.87, length * 0.044);
+      const offset = (d: number) => {
+        const f = d / length;
+        return bend * Math.sin(f * Math.PI) ** 2 * Math.cos((d - length * 0.5) * 0.267);
+      };
+      for (let n = 0; n <= Math.ceil(length * 4); n++) {
+        const d = (length * n) / Math.ceil(length * 4),
+          y = offset(d);
+        road.lineTo(x + d * Math.cos(a) - y * Math.sin(a), z + d * Math.sin(a) + y * Math.cos(a));
       }
-      for (let i = 0; i < len * 20; i++) {
-        const x = r() * len,
-          y = (2.8 + r() * 0.98) * (r() > 0.5 ? 1 : -1);
-        circle(x, y, 0.07 + r() * 0.22, i % 2 ? '#68864877' : '#c3bd7766');
+      return { x, z, a, length, offset };
+    });
+    ctx.strokeStyle = '#bada5213';
+    for (let i = 0; i < 12; i++) {
+      ctx.lineWidth = 9.46 - 0.3 * i;
+      ctx.stroke(road);
+    }
+    for (const [color, width] of [
+      ['#52753294', 5.95],
+      ['#6c703d', 5.71],
+      ['#ba894f', 5.55],
+      ['#dfae68', 5.42],
+      ['#dfb775', 5.14],
+      ['#e7c486', 4.57],
+    ] as const) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.stroke(road);
+    }
+    for (const { x, z, a, length, offset } of segments) {
+      ctx.save();
+      ctx.translate(x, z);
+      ctx.rotate(a);
+      for (let i = 0; i < length * 8; i++) {
+        const d = r() * length,
+          y = offset(d) + (r() - 0.5) * 4.94;
+        halo(d, y, 0.18 + r() ** 2 * 0.82, i % 2 ? '#fff1b974' : '#a5693a47');
+      }
+      // Pairs of ruts with breaks where the soil is packed hard.
+      for (let i = 0; i < length * 1.4; i++) {
+        const d = r() * length;
+        const y = (r() < 0.5 ? -1 : 1) * (1.1 + r() * 0.185);
+        ctx.beginPath();
+        ctx.moveTo(d, offset(d) + y);
+        const end = Math.min(length, d + 0.43 + r() * 1.8);
+        ctx.lineTo(end, offset(end) + y);
+        stroke('#a26f3827', 0.046 + r() * 0.088);
+      }
+      for (let i = 0; i < length * 10; i++) {
+        const d = r() * length,
+          y = offset(d) + (r() - 0.5) * 5.27,
+          h = 0.036 + 0.109 * r() ** 2;
+        ctx.fillStyle = i % 3 ? '#b9825061' : '#f8e9b773';
+        ctx.beginPath();
+        ctx.ellipse(d, y, 1.47 * h, h * 0.68, r() * 0.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Overhanging blades and little pockets of turf cut into the dirt.
+      for (let i = 0; i < length * 7; i++) {
+        const d = r() * length,
+          side = r() > 0.5 ? 1 : -1;
+        const y = offset(d) + side * (2.82 + r() ** 2 * 0.57);
+        const h = 0.1 + r() ** 2 * 0.32;
+        halo(d, y, 0.36 + r() * 0.64, i % 2 ? '#679631a1' : '#b4cf579e');
+        for (const k of [-1, 0, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(d - 0.058, y);
+          ctx.lineTo(d + k * h * 0.64, y - side * h * (k === 0 ? 1 : 0.67));
+          ctx.lineTo(d + 0.086, y + side * 0.044);
+          ctx.fillStyle = k === 0 ? '#a8c646' : k === 1 ? '#638639' : '#739e3b';
+          ctx.fill();
+        }
       }
       ctx.restore();
     }
   }
-  for (const t of [-36.4, 0, 36.4]) {
+  for (const t of [-58.6, 0, 58.6]) {
     ctx.save();
+    water.save();
+    water.translate(t, t);
+    water.rotate(-Math.PI / 4);
+    water.clearRect(-5.85, -4.45, 11.7, 8.9);
+    water.restore();
     ctx.translate(t, t);
     ctx.rotate(-Math.PI / 4);
     ctx.fillStyle = '#455b5b';
-    ctx.fillRect(-5, -3.91, 10, 7.82);
-    for (let j = 0; j < 10; j++)
-      for (let i = 0; i < 6; i++) stone(j - 5, -3.86 + 1.29 * i, 0.965, 1.24, paving);
-    for (const z of [-3.9, -3.55, 3.55, 3.9]) {
+    ctx.fillRect(-5.8, -4.4, 11.6, 8.8);
+    for (let j = 0; j < 11; j++)
+      for (let i = 0; i < 6; i++) stone(j - 5.5, -4.3 + 1.44 * i, 1.0, 1.38, paving);
+    for (const z of [-4.4, -4.0, 4.0, 4.4]) {
       ctx.beginPath();
-      ctx.moveTo(-5, z);
-      ctx.lineTo(5, z);
-      stroke('#c9b16a', 0.085);
+      ctx.moveTo(-5.8, z);
+      ctx.lineTo(5.8, z);
+      stroke('#c9b16a', 0.095);
     }
     ctx.restore();
   }
@@ -153,11 +228,11 @@ function paintGround() {
     const team = base.x > 0 ? 1 : 0,
       x = base.x / 100,
       z = base.z / 100;
-    halo(x, z, 14, '#051a30c4');
-    circle(x, z, 9.6, '#495f65');
+    halo(x, z, 22, '#051a30c4');
+    circle(x, z, 15.8, '#495f65');
     ctx.save();
     ctx.translate(x, z);
-    for (let ring = 1; ring <= 9; ring++) {
+    for (let ring = 1; ring <= 14; ring++) {
       const count = ring * 5,
         step = (Math.PI * 2) / count;
       for (let i = 0; i < count; i++) {
@@ -170,385 +245,282 @@ function paintGround() {
       }
       ctx.rotate(0.37);
     }
-    for (const radius of [3.4, 3.6, 5.47, 8.48, 9.45]) {
+    for (const radius of [3.8, 4.1, 8.4, 13.8]) {
       ctx.beginPath();
       ctx.arc(0, 0, radius, 0, 7);
-      stroke('#384c59', 0.22);
-      stroke('#e8c789', 0.084);
+      stroke('#384c59', 0.25);
+      stroke('#e8c789', 0.095);
     }
-    for (let i = 0; i < 12; i++) {
-      ctx.rotate(Math.PI / 6);
-      ctx.beginPath();
-      ctx.moveTo(0, 6.15);
-      ctx.lineTo(0.42, 7.24);
-      ctx.lineTo(0, 8.4);
-      ctx.lineTo(-0.42, 7.24);
-      ctx.closePath();
-      ctx.fillStyle = team ? '#783e55' : '#165274';
-      ctx.fill();
-      stroke('#ebce8b', 0.075);
-      circle(0, 7.24, 0.14, teamColors[team]);
-    }
-    halo(0, 0, 7, team ? '#f05c7c60' : '#5de8ff77');
+    halo(0, 0, 8, '#88ede342');
     ctx.restore();
     for (let l = 0; l < 3; l++)
-      for (const j of [1, 2]) {
+      for (const j of [1, 2, 3, 4]) {
         const p = routePoint(team, l, j);
-        circle(p.x / 100, p.z / 100, 2.28, '#546368');
-        circle(p.x / 100, p.z / 100, 2.2, '#b7a67d');
-        circle(p.x / 100, p.z / 100, 2.11, '#738178');
-        halo(p.x / 100, p.z / 100, 2.16, '#192e3d');
+        const rad = j === 1 ? 1.85 : 2.15;
+        circle(p.x / 100, p.z / 100, rad + 0.14, '#546368');
+        circle(p.x / 100, p.z / 100, rad + 0.06, j === 1 ? '#5ea2b8' : '#b7a67d');
+        circle(p.x / 100, p.z / 100, rad, '#738178');
+        halo(p.x / 100, p.z / 100, rad + 0.05, '#192e3d');
       }
+    for (const p of nexusTurrets[team]) {
+      circle(p.x / 100, p.z / 100, 1.9, '#546368');
+      circle(p.x / 100, p.z / 100, 1.8, '#b7a67d');
+      circle(p.x / 100, p.z / 100, 1.7, '#738178');
+    }
+    const f = fountains[team];
+    circle(f.x / 100, f.z / 100, 6.2, '#2e4959');
+    circle(f.x / 100, f.z / 100, 5.62, '#184561');
+    water.fillStyle = 'white';
+    water.beginPath();
+    water.arc(f.x / 100, f.z / 100, 5.4, 0, 7);
+    water.fill();
+    for (const r of [1.55, 2.9, 3.1, 4.27, 4.37, 4.47, 5.34]) {
+      ctx.beginPath();
+      ctx.arc(f.x / 100, f.z / 100, r, 0, 7);
+      stroke('#82cbe19d', 0.046);
+    }
+    halo(f.x / 100, f.z / 100, 6.1, '#5de8ff66');
   }
-  for (let i = 0; i < 24000; i++) {
-    const x = r() * 101 - 50.5,
-      z = r() * 101 - 50.5;
-    circle(x, z, 0.018 + r() * 0.09, i % 2 ? '#f6eaad54' : '#0817202c');
+  for (let i = 0; i < 16000; i++) {
+    const x = r() * 154 - 77,
+      z = r() * 154 - 77;
+    circle(x, z, 0.02 + r() * 0.067, i % 2 ? '#f6eaad54' : '#0817202c');
   }
-  for (const g of groves) halo(g.x / 100, g.z / 100, g.r / 100 + 2, '#052534ed');
-  const noise = ctx.getImageData(0, 0, c.width, c.height);
-  for (let i = 0; i < noise.data.length; i += 4) {
-    const n = r() * 10 - 5;
-    noise.data[i] += n;
-    noise.data[i + 1] += n;
-    noise.data[i + 2] += n;
+  // Moss, fallen needles and handfuls of sunlit leaves fade into the grass.
+  const litter = randomSource(9402);
+  function leaves(x: number, z: number, radius: number, color: string) {
+    for (let i = 0; i < 7; i++) {
+      const px = x + (litter() - 0.5) * radius * 2,
+        pz = z + (litter() - 0.5) * radius;
+      const a = litter() * Math.PI,
+        d = 0.051 + litter() * 0.144;
+      ctx.beginPath();
+      ctx.moveTo(px, pz);
+      ctx.lineTo(px + Math.sin(a) * d, pz + Math.cos(a) * d);
+      stroke(color, d * 0.41);
+    }
   }
-  ctx.putImageData(noise, 0, 0);
-  return { c, halo };
+  for (const g of groves) {
+    const radius = g.r / 100;
+    halo(g.x / 100, g.z / 100, radius * 1.33, '#153c35d8');
+    for (let i = 0; i < radius ** 2 * 2; i++) {
+      const a = litter() * Math.PI * 2,
+        d = Math.sqrt(litter()) * (radius + 0.82);
+      const x = g.x / 100 + Math.cos(a) * d,
+        z = g.z / 100 + Math.sin(a) * d;
+      if (inCamp(x, z)) continue;
+      halo(x, z, 0.39 + litter() * 1.29, i % 4 ? '#284727ab' : '#89a93d9e');
+      leaves(x, z, 0.92, ['#eaac447c', '#bfdf5784', '#c6c65b62', '#1e3929a7'][i % 4]);
+    }
+  }
+  // The two epic clearings break into the river bank.
+  for (const camp of campDefs) {
+    const cx = camp.x / 100,
+      cz = camp.z / 100;
+    if (camp.type === 'dragon' || camp.type === 'baron') {
+      water.beginPath();
+      water.arc(cx, cz, 5.11, 0, 7);
+      water.fillStyle = 'black';
+      water.fill();
+      const pitCol = camp.type === 'baron' ? '#2c1e42' : '#4a3225';
+      const rimCol = camp.type === 'baron' ? '#7b49b8' : '#d48d46';
+      halo(cx, cz, 6.2, camp.type === 'baron' ? '#1c0c30cc' : '#2a160acc');
+      circle(cx, cz, 4.9, pitCol);
+      for (let i = 0; i < 260; i++) {
+        const a = r() * Math.PI * 2,
+          d = Math.sqrt(r()) * 4.8;
+        halo(
+          cx + Math.cos(a) * d,
+          cz + Math.sin(a) * d,
+          0.12 + r() * 0.79,
+          i % 2 ? rimCol + '60' : '#0c1524b0',
+        );
+      }
+      ctx.beginPath();
+      ctx.arc(cx, cz, 4.9, 0, Math.PI * 2);
+      stroke(rimCol, 0.24);
+      ctx.beginPath();
+      ctx.arc(cx, cz, 2.7, 0, Math.PI * 2);
+      stroke(rimCol + '66', 0.12);
+    } else if (camp.type !== 'scuttle') {
+      // Trampled soil at minor camps, with broken edges and exposed gravel.
+      const radius = camp.buff ? 3.2 : 2.5;
+      const soil = camp.type === 'blue' ? '#537a7b' : camp.type === 'red' ? '#986447' : '#877452';
+      halo(cx, cz, radius * 1.66, '#203624da');
+      halo(cx, cz, radius * 1.24, soil);
+      for (let i = 0; i < 102; i++) {
+        const a = litter() * Math.PI * 2,
+          d = Math.sqrt(litter()) * radius;
+        const x = cx + Math.cos(a) * d * 1.12,
+          z = cz + Math.sin(a) * d * 0.88;
+        halo(x, z, 0.27 + litter() * 0.97, i % 6 ? soil + 'bd' : '#c5ac727c');
+        if (d > radius * 0.8) leaves(x, z, 0.73, i % 2 ? '#c6b66379' : '#27402c88');
+        circle(x, z, 0.028 + litter() * 0.063, i % 2 ? '#251e1642' : '#f5daa665');
+      }
+    }
+  }
+  return { c, mask, halo };
 }
 
-// Instanced scenery uses one batch per shape. Hero meshes keep their original rigs.
-const forms = {
-  rock: new T.DodecahedronGeometry(1, 0),
-  pine: new T.ConeGeometry(1, 1, 7),
-  block: new T.BoxGeometry(),
-  disc: new T.CylinderGeometry(1, 1, 1, 10),
-  jewel: new T.OctahedronGeometry(1),
-};
-type Shape = keyof typeof forms;
-const mat = new T.MeshStandardMaterial({ roughness: 0.89, flatShading: true });
-const glow = new T.MeshBasicMaterial();
-class Batch {
-  lists = new Map<string, { form: Shape; lit: boolean; parts: [T.Matrix4, T.Color][] }>();
-  put(
-    form: Shape,
-    color: string,
-    x: number,
-    y: number,
-    z: number,
-    rx: number,
-    ry: number,
-    rz: number,
-    yaw = 0,
-    tilt = 0,
-    lit = false,
-  ) {
-    const key = form + lit;
-    if (!this.lists.has(key)) this.lists.set(key, { form, lit, parts: [] });
-    const transform = new T.Matrix4().compose(
-      new T.Vector3(x, y, z),
-      new T.Quaternion().setFromEuler(new T.Euler(0, yaw, tilt)),
-      new T.Vector3(rx, ry, rz),
-    );
-    this.lists.get(key)!.parts.push([transform, new T.Color(color)]);
-  }
-  build() {
-    const root = new T.Group();
-    for (const { form, lit, parts } of this.lists.values()) {
-      const m = new T.InstancedMesh(forms[form], lit ? glow : mat, parts.length);
-      parts.forEach(([a, b], i) => {
-        m.setMatrixAt(i, a);
-        m.setColorAt(i, b);
-      });
-      root.add(m);
-    }
-    return root;
-  }
+function bank(z: number) {
+  return z + 1.65 * Math.sin(z * 0.22) + 0.38 * Math.sin(z * 0.84);
 }
-export function terrain() {
-  const { c, halo } = paintGround(),
-    r = randomSource(3002),
-    b = new Batch();
+
+export function terrain(fog: T.Texture) {
+  const { c, mask, halo } = paintGround(),
+    batch = new Scenery(randomSource(3002));
+  let r = randomSource(7355);
   const pick = (colors: string[]) => colors[Math.floor(r() * colors.length)];
+  const foliage = ['#a7cc98', '#b5dbba', '#87b9bd', '#d1cf77', '#9fc080', '#94a997'];
   function stone(x: number, z: number, h: number) {
-    b.put(
-      'rock',
-      pick(['#516b74', '#506164', '#617677', '#58716f']),
+    batch.place(
+      'stone',
+      pick(['#b9ccdf', '#dacdc1', '#bdc4c8', '#a9bccc']),
       x,
-      h * 0.31,
       z,
-      h * 0.87,
-      h * 0.76,
-      h * 0.88,
-      r() * 3,
-      0.25 * r(),
+      h,
+      r() * 6,
+      0.68 + r() * 0.71,
+      0.71 + r() * 0.33,
     );
-    if (h > 0.58)
-      b.put(
-        'rock',
-        pick(['#527e50', '#598b46']),
-        x,
-        h * 0.91,
-        z,
-        h * 0.59,
-        h * 0.24,
-        h * 0.64,
-        r() * 3,
+    halo(x - h * 0.14, z, h * 1.68, '#061826d5');
+  }
+  function shrub(x: number, z: number, h: number) {
+    batch.place('fern', pick(foliage), x, z, h, r() * 6);
+    halo(x, z, h * 0.85, '#173522ae');
+  }
+  function flower(x: number, z: number, h: number) {
+    batch.place(
+      'flowers',
+      pick(['#ffcf49', '#ffe68f', '#fffceb', '#fffac9', '#fff9f1']),
+      x,
+      z,
+      h,
+      r() * 6,
+    );
+  }
+  // Grow understory in drifts, extending into the gaps between crowns.
+  // Keep the dense cover just inside the movement boundary.
+  function thicket(x: number, z: number, size: number) {
+    if (inCamp(x, z, size * 0.72) || inBase(x, z, size * 0.7) || nearSite(x, z, size * 0.25, 0))
+      return;
+    halo(x, z, 1.84 * size, '#173a28b7');
+    shrub(x, z, size);
+    const blooming = r() < 0.23;
+    if (r() < 0.17) stone(x - size * 0.43, z - size * 0.24, size * 0.54);
+    for (let i = 0; i < 3; i++) {
+      const dx = x + (r() - 0.5) * size * 1.66,
+        dz = z + (r() - 0.5) * size * 1.13;
+      if (blooming && i !== 0) flower(dx, dz, size * (0.29 + r() * 0.47));
+      else shrub(dx, dz, size * (0.32 + r() * 0.45));
+    }
+  }
+  for (const g of groves) {
+    const radius = g.r / 100;
+    for (let i = 0; i < radius ** 2 * 0.73; i++) {
+      const a = r() * Math.PI * 2,
+        d = (radius + 0.55) * Math.pow(r(), 0.36);
+      thicket(
+        g.x / 100 + Math.cos(a) * d,
+        g.z / 100 + Math.sin(a) * d,
+        (0.77 + 1.24 * r()) * (d > radius - 0.13 ? 0.52 : 1),
       );
-    if (Math.abs(x) < 52 && Math.abs(z) < 52) halo(x - 0.3 * h, z, h * 1.7, '#001724c0');
-  }
-  function pine(x: number, z: number, h: number) {
-    const cols = pick(['#155153', '#205c50', '#296549', '#14525c']);
-    b.put('disc', '#59483a', x, h * 0.25, z, h * 0.05, h * 0.5, h * 0.05);
-    for (let t = 0; t < 3; t++) {
-      const rad = h * (0.31 - t * 0.056),
-        col = t === 2 ? pick(['#398158', '#3c8365', '#568e50']) : t === 1 ? '#276d55' : cols;
-      b.put(
-        'pine',
-        col,
-        x,
-        h * (0.4 + t * 0.19),
-        z,
-        rad,
-        h * (0.51 - t * 0.028),
-        rad,
-        r() * 6,
-        r() * 0.06,
-      );
-    }
-    halo(x - h * 0.19, z + h * 0.1, h * 0.62, '#081931d0');
-  }
-  for (const { x: cx, z: cz, r: rad } of groves) {
-    const x = cx / 100,
-      z = cz / 100,
-      radius = rad / 100;
-    for (let i = 0; i < radius * 4; i++) {
-      const a = i * 2.4,
-        d = (0.61 + r() * 0.35) * radius;
-      stone(x + Math.cos(a) * d, z + Math.sin(a) * d, 0.45 + r() * 1.05);
-    }
-    for (let i = 0; i < radius * radius * 0.64; i++) {
-      const a = i * 2.4,
-        d = r() ** 0.5 * radius * 0.86;
-      pine(x + Math.cos(a) * d, z + Math.sin(a) * d, 2.6 + r() * 3.85);
     }
   }
-  for (const side of [-1, 1])
-    for (let i = -34; i <= 34; i++) {
-      const edge = 48.2 + r() * 0.75,
-        v = i * 1.6;
-      for (const [x, z] of [
-        [v, edge * side],
-        [edge * side, v],
-      ]) {
-        stone(x, z, 1.6 + r() * 1.7);
-        pine(x + side * r() * 1.8, z + side * r() * 1.8, 3 + r() * 4);
-        pine(x * 1.075, z * 1.075, 5 + r() * 5);
-        if (i % 2 === 0) pine(x * 1.17, z * 1.17, 6 + r() * 6);
-      }
+  const tint = {
+    fir: ['#acdfbb', '#a0cedc', '#8abcd3', '#daf6bb', '#addeb8', '#cfe297'],
+    rowan: ['#9bcf95', '#98e3be', '#ffdf92', '#bcf3be', '#8edad4', '#f9af72'],
+    oak: ['#9edd96', '#b6edad', '#9cd5bf', '#ffe684', '#a6cd97', '#efd678'],
+  };
+  const trees = woodland();
+  for (const { x, z, height, width, species } of trees) {
+    batch.place(
+      species,
+      pick(tint[species]),
+      x,
+      z,
+      height,
+      r() * Math.PI * 2,
+      width,
+      width * (0.78 + 0.38 * r()),
+    );
+    halo(x - height * 0.085, z + height * 0.048, height * 0.49, '#071c2aa9');
+    halo(x, z, height * 0.152, '#091b18d7');
+    if (Math.max(Math.abs(x), Math.abs(z)) > LIMIT / 100) {
+      const d = Math.min(...fountains.map((f) => Math.hypot(f.x / 100 - x, f.z / 100 - z)));
+      if (d > 8 && r() < 0.58) thicket(x + r() * 3 - 1.5, z + r() * 3 - 1.5, 1.15 + r() * 1.16);
     }
-  // Wild grass, flowering shrubs and reed beds.
-  for (let i = 0; i < 2760; i++) {
-    const x = r() * 94 - 47,
-      z = r() * 94 - 47;
+  }
+  // Scatter the meadow separately so a new tree doesn't move every flower.
+  r = randomSource(7051);
+  // Grow in small drifts along verges. Keep the running line clear.
+  for (let i = 0; i < 3200; i++) {
+    const x = r() * 144 - 72,
+      z = r() * 144 - 72;
+    if (
+      Math.abs(x - bank(z)) < 6.68 ||
+      inCamp(x, z, 0.44) ||
+      inBase(x, z, 0.42) ||
+      nearSite(x, z, 0, 0)
+    )
+      continue;
     const d = Math.min(
-      Math.abs(Math.abs(x) - 39),
-      Math.abs(Math.abs(z) - 39),
+      Math.abs(Math.abs(x) - 62),
+      Math.abs(Math.abs(z) - 62),
       Math.abs(x + z) * 0.707,
     );
-    if (d < 3.4 || Math.abs(x - z) < 4 || (Math.abs(x) > 31 && Math.abs(z) > 31)) continue;
-    const hue = pick(['#5a893e', '#6d9a42', '#539653', '#84ad53', '#468866']),
-      h = 0.16 + r() * 0.4;
-    if (i % 7 === 0) {
-      b.put('rock', hue, x, 0.24, z, 0.74, h + 0.1, 0.62, r());
-      halo(x, z, 1.05, '#18372dcc');
-    }
-    for (let n = -1; n <= 1; n++) {
-      b.put(
-        'jewel',
-        hue,
-        x + n * 0.16,
-        h * 0.35,
-        z + r() * 0.18,
-        h * 0.22,
-        h * 0.77,
-        h * 0.29,
-        0.45,
-        -n * 0.41,
-      );
-      if (i % 6 === 0)
-        b.put(
-          'rock',
-          pick(['#ffc767', '#f9e399', '#bc97fa', '#fff7dd']),
-          x + n * 0.25,
-          h,
-          z + r() * 0.34,
-          0.085,
-          0.082,
-          0.075,
-        );
-    }
+    if (d < 3.52) continue;
+    const h = r() ** 2 * 0.78 + 0.307;
+    if (i % 11 === 0) stone(x - 0.43 * h, z - 0.36 * h, h * 0.56);
+    shrub(x, z, h);
+    if (i % 4 === 0) flower(x, z, h * 1.17);
+    for (let j = 0; j < 2; j++)
+      shrub(x + r() * 1.21 - 0.62, z + r() * 1.21 - 0.62, h * (0.53 + r() * 0.33));
   }
-  for (let i = 0; i < 245; i++) {
-    const z = r() * 91 - 45.5,
-      x = z + (r() > 0.5 ? 1 : -1) * (5.45 + r() * 1.8) + Math.sin(z * 0.34);
-    if (Math.abs(x + z) < 10 || Math.abs(z) > 31) continue;
-    stone(x, z, 0.18 + r() * 0.56);
+  for (let i = 0; i < 620; i++) {
+    const z = r() * 142 - 71,
+      side = r() > 0.5 ? 1 : -1;
+    const x = bank(z) + side * (6.22 + r() * 1.6);
+    if (Math.abs(x + z) < 14 || Math.abs(z) > 50 || inCamp(x, z, 0.68)) continue;
+    if (i % 3 === 0) stone(x, z, 0.3 + r() * 0.77);
+    else if (i % 7 === 0)
+      batch.place('lily', '#ffffff', x - side * 2.23, z, 0.56 + r() * 0.69, r() * 6);
+    else batch.place('reeds', pick(foliage), x, z, 0.52 + r() * 0.65, r() * 6);
   }
-  for (const t of [-36.4, 0, 36.4]) {
-    for (const side of [-1, 1])
-      for (const j of [-1, 1]) {
-        const x = t + side * 2.99 + j * 3.3,
-          z = t + side * 2.99 - j * 3.3;
-        b.put('block', '#596568', x, 0.51, z, 0.83, 1.28, 0.83, 0.785);
-        b.put('block', '#bb995c', x, 1.15, z, 0.98, 0.19, 0.98, 0.785);
-        b.put('jewel', '#ffdb86', x, 1.57, z, 0.35, 0.58, 0.35, 0, 0, true);
-        halo(x, z, 1, '#0a162aca');
-      }
-  }
-  for (const s of [-1, 1]) {
-    for (const [a, d] of [
-      [45, -32],
-      [32, -45],
-      [44, -11],
-      [11, -44],
-    ]) {
-      const x = a * s,
-        z = d * s;
-      b.put('disc', '#68503e', x, 2, z, 0.082, 4, 0.082);
-      b.put('jewel', '#ffc85b', x, 4.1, z, 0.2, 0.44, 0.2);
-      b.put('block', s < 0 ? '#1c639b' : '#ab3643', x + 0.71, 2.99, z, 1.42, 1.5, 0.05);
-      b.put('jewel', '#ffcd76', x + 0.68, 3, z, 0.36, 0.59, 0.101);
+  for (const { kind, x, z, scale } of sites) {
+    const radius = (kind === 'mill' ? 2.15 : kind === 'cottage' ? 2.51 : 1.51) * scale;
+    if (kind !== 'warden') halo(x, z + radius * 0.62, radius * 1.92, '#d9b570ec');
+    halo(x, z, radius * 1.45, '#2b2515f2');
+    halo(x, z, radius * 1.09, '#291d18fd');
+    // Wildflowers follow the sunlit edge of each yard.
+    for (let j = 0; j < 6; j++) {
+      const a = (j % 2 === 0 ? 1 : -1) * (0.64 + r() * 1.29);
+      const d = radius * (1.06 + r() * 0.29);
+      const px = x + Math.sin(a) * d,
+        pz = z + Math.cos(a) * d;
+      if (inBase(px, pz, 0.63) || inCamp(px, pz, 0.4)) continue;
+      shrub(px, pz, 0.52 + r() * 0.47);
+      if (j % 3 !== 0) flower(px + 0.14, pz + 0.28, 0.62 + r() * 0.38);
     }
   }
-  const root = b.build();
-  for (const batch of root.children) batch.castShadow = true;
-  const texture = new T.CanvasTexture(c);
-  texture.colorSpace = T.SRGBColorSpace;
-  texture.anisotropy = 4;
-  const ground = new T.Mesh(
-    new T.PlaneGeometry(MAP_SIZE, MAP_SIZE),
-    new T.MeshBasicMaterial({ map: texture }),
+  const atlas = new T.CanvasTexture(c);
+  atlas.colorSpace = T.SRGBColorSpace;
+  atlas.anisotropy = 4;
+  const props = landmarks();
+  const { scenery, ground, clock, depth } = terrainMaterials(
+    fog,
+    atlas,
+    new T.CanvasTexture(mask),
+    props.land,
   );
-  ground.rotation.x = -Math.PI / 2;
-  root.add(ground);
-  return root;
-}
-
-// Bake repeated little props into single, vertex-coloured meshes.
-function bake(b: Batch) {
-  const vertices: number[] = [],
-    colors: number[] = [],
-    point = new T.Vector3();
-  for (const { form, parts } of b.lists.values()) {
-    const geo = forms[form],
-      attr = geo.getAttribute('position'),
-      indices = geo.getIndex();
-    for (const [matrix, color] of parts) {
-      for (let j = 0; j < (indices?.count ?? attr.count); j++) {
-        point.fromBufferAttribute(attr, indices ? indices.getX(j) : j).applyMatrix4(matrix);
-        vertices.push(...point.toArray());
-        colors.push(color.r, color.g, color.b);
-      }
-    }
+  const land = batch.build(scenery, depth);
+  const floor = new T.Mesh(new T.PlaneGeometry(MAP_SIZE, MAP_SIZE), ground);
+  floor.rotation.x = -Math.PI / 2;
+  floor.receiveShadow = true;
+  land.add(floor, props.land, motes(fog, clock, MAP_SIZE));
+  function update(seconds: number) {
+    clock.value = seconds;
+    props.turnSails(seconds);
   }
-  const g = new T.BufferGeometry();
-  g.setAttribute('position', new T.Float32BufferAttribute(vertices, 3));
-  g.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
-  g.computeVertexNormals();
-  return new T.Mesh(g, new T.MeshStandardMaterial({ vertexColors: true, flatShading: true }));
-}
-
-export function minion(team: number, ranged: boolean) {
-  const b = new Batch(),
-    coat = team ? '#d73945' : '#227ac9',
-    steel = '#aac2c8',
-    gold = '#ffd284';
-  b.put('pine', coat, 0, 0.51, 0, 0.49, 0.98, 0.49);
-  for (const s of [-1, 1]) {
-    b.put('rock', '#2c3442', 0.19 * s, 0.16, 0.08, 0.15, 0.18, 0.24);
-    b.put('rock', gold, 0.34 * s, 0.7, 0, 0.19, 0.15, 0.24);
-    b.put('rock', coat, 0.42 * s, 0.57, 0.11, 0.14, 0.17, 0.17);
-  }
-  b.put('rock', ranged ? coat : steel, 0, 1, 0, 0.4, 0.4, 0.39);
-  b.put('rock', '#132238', 0, 0.97, 0.18, 0.35, 0.24, 0.24);
-  for (const s of [-1, 1])
-    b.put('block', '#f2ffff', s * 0.12, 1, 0.403, 0.106, 0.078, 0.034, 0, s * 0.18);
-  b.put(
-    'pine',
-    ranged ? coat : gold,
-    0,
-    1.34,
-    0,
-    ranged ? 0.36 : 0.12,
-    ranged ? 0.54 : 0.39,
-    ranged ? 0.36 : 0.12,
-  );
-  if (ranged) {
-    b.put('disc', gold, -0.53, 0.7, 0.28, 0.053, 1.2, 0.053);
-    b.put('jewel', teamColors[team], -0.53, 1.45, 0.28, 0.19, 0.31, 0.19);
-  } else {
-    b.put('block', steel, -0.62, 0.93, 0.34, 0.13, 0.96, 0.1, 0, 0.22);
-    b.put('block', gold, -0.55, 0.63, 0.34, 0.39, 0.11, 0.12, 0, 0.22);
-    b.put('rock', gold, 0.49, 0.62, 0.35, 0.38, 0.44, 0.115);
-    b.put('rock', coat, 0.49, 0.62, 0.4, 0.33, 0.39, 0.115);
-  }
-  return bake(b);
-}
-export function building(team: number, core: boolean) {
-  const group = new T.Group(),
-    b = new Batch();
-  const color = team ? '#c13450' : '#1a6995',
-    gold = '#dbb06b',
-    pale = '#97a7ab',
-    dark = '#3a515d';
-  for (const [y, rad, h, c] of [
-    [0.15, 1.74, 0.32, dark],
-    [0.38, 1.52, 0.17, gold],
-    [0.62, 1.4, 0.36, pale],
-    [0.86, 1.12, 0.22, dark],
-    [1.02, 1.13, 0.08, gold],
-  ] as const)
-    b.put('disc', c, 0, y, 0, rad, h, rad);
-  if (!core) {
-    b.put('disc', pale, 0, 1.88, 0, 0.84, 1.73, 0.84);
-    b.put('disc', color, 0, 2.46, 0, 0.9, 0.48, 0.9);
-    b.put('disc', gold, 0, 2.21, 0, 0.94, 0.12, 0.94);
-    b.put('disc', dark, 0, 2.86, 0, 1.06, 0.44, 1.06);
-    b.put('disc', gold, 0, 3.1, 0, 1.01, 0.13, 1.01);
-  }
-  for (let i = 0; i < 6; i++) {
-    const a = (i * Math.PI) / 3,
-      x = Math.cos(a),
-      z = -Math.sin(a),
-      f = core ? 1.35 : 1;
-    b.put('block', dark, x * f, core ? 1.27 : 1.43, z * f, 0.48, core ? 1.64 : 1.87, 0.46, a, 0.15);
-    b.put('jewel', gold, x * f, core ? 2.1 : 2.44, z * f, 0.32, 0.9, 0.32, a, 0.1);
-    b.put('jewel', color, x * f * 1.2, core ? 1.26 : 1.56, z * f * 1.2, 0.14, 0.51, 0.24, a);
-    if (!core) b.put('pine', pale, x * 0.8, 3.42, z * 0.8, 0.32, 0.94, 0.32, a, -0.25);
-  }
-  group.add(bake(b));
-  const gem = new T.Mesh(
-    forms.jewel,
-    new T.MeshStandardMaterial({
-      color: teamColors[team],
-      emissive: teamColors[team],
-      emissiveIntensity: 0.55,
-      flatShading: true,
-      roughness: 0.27,
-    }),
-  );
-  gem.name = 'gem';
-  gem.scale.set(core ? 1.1 : 0.64, core ? 2 : 1.06, core ? 1.1 : 0.64);
-  gem.position.y = core ? 3.48 : 4.18;
-  group.add(gem);
-  const ring = new T.Mesh(
-    new T.TorusGeometry(core ? 1.53 : 0.89, 0.054, 5, 28),
-    new T.MeshBasicMaterial({ color: '#ffd881' }),
-  );
-  ring.name = 'orbit';
-  ring.position.y = gem.position.y;
-  group.add(ring);
-  if (core) group.scale.setScalar(1.43);
-  return group;
+  return { land, update, factions: props.factions, atlas: c, trees };
 }

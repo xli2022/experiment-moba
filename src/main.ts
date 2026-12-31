@@ -1,34 +1,47 @@
-import '@fontsource/cinzel/latin-600.css';
-import '@fontsource/cinzel/latin-700.css';
+import '@fontsource/lilita-one/latin-400.css';
+import '@fontsource/luckiest-guy/latin-400.css';
 import '@fontsource/manrope/latin-500.css';
 import '@fontsource/manrope/latin-700.css';
 import './ui/style.css';
 import './ui/game.css';
+import './ui/shop.css';
 import './ui/kingdom.css';
+import './ui/gallery.css';
 import * as T from 'three';
-import { loadHeroes, Gallery } from './render/actors';
+import { loadHeroes } from './render/actors';
 import { selectScreen } from './ui/select';
 import { playIntro } from './ui/intro';
 import { el, modal, controls, dismiss, fullscreen } from './ui/common';
-import { cue, muted, toggleSound, unlock } from './ui/sound';
+import { cue, muted, toggleSound, unlock, stopSounds } from './ui/sound';
 import { icon } from './ui/icons';
 import { Session } from './ui/session';
-import { BattleView } from './render/battle';
+import type { BattleView } from './render/battle';
 import { Lobby } from './ui/lobby';
 import { soloMatch } from './net/room';
 import { heroIds } from './game/heroes';
 import type { Lockstep } from './net/lockstep';
 
 async function init() {
+  document.addEventListener('pointerdown', unlock, { capture: true });
+  document.addEventListener('keydown', unlock, { capture: true });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopSounds();
+  });
   const intro = playIntro();
   const renderer = new T.WebGLRenderer({
     canvas: el<HTMLCanvasElement>('#view'),
     antialias: true,
     alpha: true,
+    powerPreference: 'high-performance',
   });
-  await loadHeroes((loaded, total) => {
-    el('#loader small').textContent = `Loading heroes… ${loaded} / ${total}`;
-  });
+  // Fetch both scenes in parallel with the hero models.
+  const [battle, { Gallery }] = await Promise.all([
+    import('./render/battle'),
+    import('./render/gallery'),
+    loadHeroes((loaded, total) => {
+      el('#loader small').textContent = `Loading heroes… ${loaded} / ${total}`;
+    }),
+  ]);
   await intro;
   const gallery = new Gallery(renderer);
   const choose = selectScreen(gallery);
@@ -36,22 +49,30 @@ async function init() {
   let view: BattleView | undefined;
   const lobby = new Lobby(play);
   function play(match: Lockstep) {
+    stopSounds();
     dismiss();
     el('#notice').hidden = true;
     el('#selection').hidden = true;
-    view ??= new BattleView(renderer);
+    view ??= new battle.BattleView(renderer);
     session = new Session(match, view, quit);
   }
-  function quit() {
+  function quit(again = false) {
+    const replay = again && session?.solo ? session.hero.hero : undefined;
     session?.destroy();
     session = undefined;
     lobby.close();
-    el('#selection').hidden = false;
+    if (replay) play(soloMatch(replay));
+    else el('#selection').hidden = false;
   }
   window.addEventListener('pagehide', () => lobby.close());
+  // Supersample small 1x displays, especially fine weapons and gold inlays.
+  // Fall back to native resolution if the device can't sustain the extra work.
+  let supersample = true;
+  let slowFrames = 0;
   function resize() {
-    renderer.setPixelRatio(Math.min(1.75, devicePixelRatio));
-    renderer.setSize(innerWidth, innerHeight, false);
+    const extra = supersample ? Math.min(1.5, Math.sqrt(2400000 / (innerWidth * innerHeight))) : 1;
+    const ratio = Math.min(2, Math.max(devicePixelRatio, extra));
+    renderer.setDrawingBufferSize(innerWidth, innerHeight, ratio);
     if (session) view?.resize();
   }
   window.addEventListener('resize', resize);
@@ -60,15 +81,24 @@ async function init() {
   function draw(now: number) {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
+    if (supersample && renderer.getPixelRatio() > devicePixelRatio && !document.hidden) {
+      slowFrames = dt > 1 / 36 ? slowFrames + 1 : Math.max(0, slowFrames - 1);
+      if (slowFrames >= 30) {
+        supersample = false;
+        resize();
+      }
+    }
     if (session) session.draw(now, dt);
     else gallery.draw(dt);
   }
   renderer.setAnimationLoop(draw);
   el('#loader').hidden = true;
-  document.addEventListener('pointerdown', unlock);
   document.addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest('button');
-    if (b) cue('click');
+    if (b && b.dataset.do !== 'sound' && b.dataset.skill === undefined) {
+      if (b.dataset.hero) cue('select', 0.66);
+      else cue('click', 0.39);
+    }
     const action = e.target === modal ? 'close' : b?.dataset.do;
     if (!action) return;
     if (session && action !== 'sound' && action !== 'fullscreen') {
@@ -101,12 +131,15 @@ async function init() {
   });
   document.addEventListener('keydown', (e) => {
     if (session) return;
-    if (e.key === 'Escape') lobby.close();
-    else if (modal.hidden && e.key.startsWith('Arrow')) {
+    if (e.key === 'Escape') {
+      lobby.close();
+    } else if (modal.hidden && !e.metaKey && !e.altKey && !e.ctrlKey) {
+      if (!e.key.startsWith('Arrow')) return;
       const direction = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1;
       choose(
         heroIds[(heroIds.indexOf(gallery.selected) + direction + heroIds.length) % heroIds.length],
       );
+      cue('select', 0.66);
     }
   });
 }

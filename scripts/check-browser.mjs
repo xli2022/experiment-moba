@@ -1,7 +1,11 @@
 import { chromium } from 'playwright-core';
-import { preview } from 'vite';
+import { preview, runnerImport } from 'vite';
 import { strict as assert } from 'node:assert';
 import { mkdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
+
+const { regions, sampleRate } = (await runnerImport(resolve('src/ui/soundBank.ts'))).module;
+const { abilities } = (await runnerImport(resolve('src/ui/combatSound.ts'))).module;
 
 // A local Nostr test relay handles only signaling. Game traffic still uses the
 // browser's actual RTCPeerConnection and Trystero data channels.
@@ -39,7 +43,9 @@ async function signaling(context) {
 const server = await preview({ preview: { host: '127.0.0.1', port: 5189, open: false } });
 const url = server.resolvedUrls.local[0];
 const browser = await chromium.launch({
-  channel: 'chrome',
+  ...(process.env.CHROME_PATH
+    ? { executablePath: process.env.CHROME_PATH }
+    : { channel: 'chrome' }),
   headless: true,
   args: [
     '--enable-unsafe-swiftshader',
@@ -55,6 +61,13 @@ async function solo() {
   page.on('pageerror', (e) => errors.push(e.message));
   page.setDefaultTimeout(16000);
   try {
+    await page.addInitScript(() => {
+      Object.defineProperty(window, 'localStorage', {
+        get() {
+          throw new DOMException('Site storage disabled', 'SecurityError');
+        },
+      });
+    });
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => {
       const intro = document.querySelector('#intro video');
@@ -65,6 +78,57 @@ async function solo() {
     await page.waitForSelector('#intro', { state: 'detached' });
     await page.waitForSelector('#loader', { state: 'hidden' });
     assert.equal(await page.title(), 'Pridefall');
+    // Inspect the decoded production bank without playing spells in the lobby.
+    await page.evaluate(() => {
+      const start = AudioBufferSourceNode.prototype.start;
+      window.clips = [];
+      AudioBufferSourceNode.prototype.start = function (when, offset) {
+        window.bank = this.buffer;
+        window.clips.push(offset);
+        return start.apply(this, arguments);
+      };
+      window.stopListening = () => {
+        AudioBufferSourceNode.prototype.start = start;
+        delete window.bank;
+      };
+    });
+    await page.click('[data-do=sound]');
+    await page.click('[data-hero=lancelot]');
+    assert.deepEqual(await page.evaluate(() => window.clips), [], 'mute blocks selection sound');
+    await page.click('[data-do=sound]');
+    await page.waitForFunction(() => window.clips.length > 0);
+    const releases = Object.values(abilities)
+      .flat()
+      .map((id) => regions[id]);
+    const audible = await page.evaluate(
+      ({ releases, sampleRate }) => {
+        const samples = window.bank.getChannelData(0);
+        const scale = window.bank.sampleRate / sampleRate;
+        return releases.filter(([start, length]) =>
+          samples
+            .subarray(Math.round(start * scale), Math.round((start + length) * scale))
+            .some((v) => Math.abs(v) > 0.03),
+        ).length;
+      },
+      { releases, sampleRate },
+    );
+    assert.equal(audible, 20);
+    await page.evaluate(() => {
+      window.clips = [];
+    });
+    for (const key of 'qwer') await page.keyboard.press(key);
+    assert.deepEqual(await page.evaluate(() => window.clips), []);
+    assert(await page.locator('#tip').isHidden());
+    await page.click('[data-do=rooms]');
+    await page.click('#tabs');
+    await page.fill('#player', 'Ranger');
+    await page.click('#create');
+    await page.waitForSelector('#start');
+    await page.keyboard.press('Escape');
+    await page.click('[data-do=rooms]');
+    assert.equal(await page.inputValue('#player'), 'Ranger');
+    await page.keyboard.press('Escape');
+    console.log('startup, sound and local lobby without site storage passed');
     const checkRoster = async () => {
       const positions = await page.locator('footer [data-hero]').evaluateAll((buttons) =>
         buttons.map((button) => {
@@ -97,10 +161,24 @@ async function solo() {
       await page.waitForFunction(() =>
         [...document.querySelectorAll('.portrait img')].every((img) => img.naturalWidth > 0),
       );
-      for (const label of await page
-        .locator('#heroInfo .ability')
-        .evaluateAll((items) => items.map((b) => b.getAttribute('aria-label'))))
+      const buttons = await page.locator('#heroInfo .ability').evaluateAll((items) =>
+        items.map((b) => {
+          window.clips = [];
+          b.focus();
+          b.click();
+          const tip = document.querySelector('#tip');
+          const title =
+            tip.checkVisibility({ visibilityProperty: true }) &&
+            tip.querySelector('strong')?.textContent;
+          b.blur();
+          return { label: b.getAttribute('aria-label'), title, clips: window.clips };
+        }),
+      );
+      for (const { label, title, clips } of buttons) {
+        assert.equal(title, label.split(' · ')[1]);
+        assert.deepEqual(clips, [], 'unexpected lobby sound for ' + label);
         skills.add(label);
+      }
       await page.waitForTimeout(650);
       await snap(page, id === 'fee' ? 'select' : id);
     }
@@ -116,7 +194,7 @@ async function solo() {
     }
     await page.setViewportSize({ width: 1366, height: 768 });
     await page.click('[data-hero=fee]');
-    console.log('five painted portraits, twenty skills and mobile selector passed');
+    console.log('five portraits, twenty silent skill descriptions and mobile selector passed');
     await page.click('[data-do=play]');
     await page.waitForSelector('.hud');
     assert.equal(await page.locator('#objective strong').textContent(), 'Pridefall Kingdom');
@@ -125,17 +203,79 @@ async function solo() {
       .locator('.teamBar img, .identity img')
       .evaluateAll((imgs) => imgs.map((img) => img.src));
     assert.deepEqual(new Set(team), new Set(portraits));
+    await page.keyboard.press('p');
+    await page.waitForSelector('.store');
+    assert.equal(await page.locator('.shopTabs button').count(), 6);
+    await page.keyboard.press('Tab');
+    assert(await page.locator('.store .close:focus').count());
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Space');
+    assert(await page.locator('.shopTabs [data-tab=starter].active:focus').count());
+    await page.click('[data-tab=recommended]');
+    const beforeTrade = await page.locator('#time').textContent();
+    await page.click('[data-trade=buy]');
+    await page.waitForSelector('[data-slot="0"]');
+    assert.equal(await page.locator('#time').textContent(), beforeTrade);
+    await page.locator('[data-item="0"]').first().click();
+    assert.equal(
+      (await page.locator('.inspection').innerText()).match(/Consume to restore/g)?.length,
+      1,
+    );
+    await page.locator('[data-tab="boots"]').click();
+    await page.locator('[data-item="31"]').first().click();
+    assert.match(await page.locator('.inspection').textContent(), /Berserker's Greaves/);
+    await snap(page, 'shop');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await snap(page, 'shop-mobile');
+    assert(await page.locator('.store').evaluate((e) => e.scrollWidth <= e.clientWidth));
+    const hud = await page.locator('.hud').boundingBox();
+    const mini = await page.locator('#mini').boundingBox();
+    assert(hud && hud.x >= 0 && hud.x + hud.width <= 390 && hud.y + hud.height <= 844);
+    assert(mini && mini.y + mini.height <= hud.y);
+    await page.setViewportSize({ width: 1024, height: 768 });
+    const bag = await page.locator('#equipped').boundingBox();
+    const tabletMap = await page.locator('#mini').boundingBox();
+    assert(bag && tabletMap && bag.x + bag.width <= tabletMap.x);
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.click('[data-slot="0"]');
+    await page.click('[data-trade=sell]');
+    await page.waitForSelector('[data-slot="0"]', { state: 'detached' });
+    await page.keyboard.press('Escape');
+    await page.click('[data-learn="1"]');
+    await page.waitForSelector('.ranks .filled');
+    assert.equal(await page.locator('[data-learn]:visible').count(), 0);
+    console.log('shop, LoL items, selling and skill ranks passed');
+    await page.keyboard.press('a');
+    await page.waitForSelector('#status:has-text("Click to attack-move")');
+    await page.mouse.click(890, 300);
+    await page.keyboard.press('s');
+    await page.waitForSelector('#status:has-text("Holding fire")');
     const map = await page.locator('#mini').boundingBox();
     assert(map);
     await page.mouse.click(map.x + map.width * 0.5, map.y + map.height * 0.5, { button: 'right' });
-    await page.waitForFunction(() => document.querySelector('#time')?.textContent >= '00:06');
+    const elapsed = await page.locator('#time').textContent();
+    await page.waitForFunction((start) => {
+      const seconds = (clock) => clock.split(':').reduce((n, v) => n * 60 + Number(v), 0);
+      return seconds(document.querySelector('#time').textContent) >= seconds(start) + 3;
+    }, elapsed);
     await page.mouse.move(1080, 116);
-    await page.keyboard.down('q');
+    await page.keyboard.down('w');
     await snap(page, 'match');
-    await page.keyboard.up('q');
-    await page.waitForSelector('[data-skill="0"].unavailable');
+    await page.evaluate(() => {
+      window.clips = [];
+    });
+    await page.keyboard.up('w');
+    await page.waitForSelector('.hud [data-skill="1"].unavailable span:not(:empty)');
+    assert(await page.locator('.hud [data-skill="1"].cooling').isVisible());
+    await page.waitForFunction(
+      (offset) => window.clips.includes(offset),
+      regions.volley[0] / sampleRate,
+    );
+    await page.evaluate(() => window.stopListening());
     await page.keyboard.press('p');
     await page.waitForSelector('.store');
+    await page.waitForSelector('[data-do=shopRecall]');
     const now = await page.locator('#time').textContent();
     await page.waitForTimeout(1200);
     assert.equal(await page.locator('#time').textContent(), now, 'solo shop pauses simulation');
@@ -151,8 +291,10 @@ async function solo() {
     await page.click('[data-hero=lancelot]');
     await page.click('[data-do=play]');
     await page.waitForSelector('.hud');
-    assert.equal(await page.locator('#hpText').textContent(), '1110 / 1110');
-    console.log('solo movement, aiming, casting, pause and rematch passed');
+    assert.equal(await page.locator('#hpText').textContent(), '690 / 690');
+    await page.keyboard.press('Shift+w');
+    await page.waitForSelector('.skillSlot:nth-child(2) .ranks .filled');
+    console.log('solo movement, attack-move, holding, aiming, casting, pause and rematch passed');
   } finally {
     await page.close();
   }
@@ -205,6 +347,10 @@ async function multiplayer(mode) {
     await host.waitForSelector('.teams section:last-child .seat:has-text("Knight")');
     await host.click('#start');
     await Promise.all(pages.map((page) => page.waitForSelector('.hud')));
+    await host.keyboard.press('p');
+    await host.click('[data-trade=buy]');
+    await host.waitForSelector('[data-slot="0"]');
+    await host.keyboard.press('p');
     await host.mouse.move(875, 180);
     await host.keyboard.press('q');
     await guest.keyboard.press('w');
@@ -221,6 +367,7 @@ async function multiplayer(mode) {
       const rows = await page.locator('#board .stat:not(.heading)').count();
       assert.equal(rows, 10);
       assert.equal(await page.locator('#board .stat img').count(), 10);
+      await page.waitForSelector('.stat:has-text("Ranger") .loadout .itemArt');
       if (page === guest) await snap(page, 'scores');
       await page.keyboard.up('Tab');
     }

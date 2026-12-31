@@ -2,15 +2,17 @@
 
 **[Play Pridefall on GitHub Pages](https://xli2022.github.io/experiment-moba/)**
 
-Pridefall is a 5v5 browser MOBA built with TypeScript, Three.js and Vite. Teams fight across three lanes in **Pridefall Kingdom**. All five heroes have animated models, hand-painted portraits and four abilities. Bots pick heroes missing from your team. Friends can still choose the same hero. Minions, towers and Cores are procedural stand-ins.
+Pridefall is a 5v5 browser MOBA built with TypeScript, Three.js and Vite. Teams fight across three lanes in **Pridefall Kingdom**. All five heroes have animated models, hand-painted portraits, a passive and four abilities. Bots pick heroes missing from your team. Friends can still choose the same hero. The game builds [troops, jungle creatures, structures and scenery](ART.md#battlefield-models) locally with Three.js.
 
-| Hero | Role | Play style |
-| --- | --- | --- |
-| Fee | Marksman | Pierce groups with arrows and dash out of danger. |
-| Lancelot | Vanguard | Charge into a fight and absorb damage with a shield. |
-| Azura | Support | Heal allied heroes in a circle and give nearby allies shields and speed. |
-| Masamune | Assassin | Dash through enemies and finish targets below half health. |
-| Efrigid | Mage | Freeze groups and slow enemies who get too close. |
+| Hero | LoL Blueprint | Role | Play style |
+| --- | --- | --- | --- |
+| Fee | Ashe | Marksman | Slow targets with Frost Shot, fire Volley cones, scout with Hawkshot, and initiate globally with Enchanted Crystal Arrow. |
+| Lancelot | Garen | Juggernaut | Cleanse slows and silence foes with Decisive Strike, spin to shred armor with Judgment, and execute with Demacian Justice true damage. |
+| Azura | Seraphine | Support | Echo every third spell to shield, heal, root, and charm teams across extending Encore waves. |
+| Masamune | Akali | Assassin | Vanish inside Twilight Shroud, mark foes with Shuriken Flip, and execute low-health targets with Perfect Execution. |
+| Efrigid | Lissandra | Mage | Shatter waves with Ice Shard, blink with Glacial Path, freeze targets or enter stasis with Frozen Tomb, and raise Frozen Thralls. |
+
+See [the hero comparisons and balance notes](BALANCE.md) for match pacing, attack timing, troop rewards and item builds.
 
 ## Play with friends
 
@@ -43,23 +45,31 @@ The workflow reads the site prefix from GitHub Pages. Local builds and previews 
 
 The five-second [opening video](assets/intro.mp4) plays once per page load while the heroes load. Use **Skip** or **Esc** to go straight to selection. If the browser blocks autoplay with sound, the video starts muted. You can enable its audio in the bottom corner.
 
-1. Choose a portrait. Drag the hero to rotate the model and hover a skill to read its effect. **Play vs AI** starts one human and nine bots.
-2. Follow the middle wave toward the river. Stay behind your minions. Click an enemy to chase and attack, or stand still to attack nearby enemies automatically.
-3. Help your minions take the outer and inner towers on one lane. That unlocks the enemy Core and adds a stronger siege unit to subsequent waves in that lane. Destroy the Core to win.
-4. Fight near fallen enemies to earn experience and gold. Last hits pay extra. Abilities get stronger with levels and the ultimate unlocks at level 3. Open the shop anywhere to buy permanent upgrades for this match. Each item stacks three times.
-5. Return to your own Core to heal and restore mana. Movement, taking damage and casting interrupt recall. Defeated heroes respawn automatically.
+1. Choose a portrait. Drag the hero to rotate the model. Hover over, focus or tap a skill icon to read its description. **Play vs AI** starts one human and nine bots.
+2. Press **P** at the Fountain and spend your 500 starting gold on your recommended starter item and Health Potions. Click **+** above a skill (or `Shift + Q/W/E/R`) to learn it. Your ultimate unlocks at level 6 (upgradable at 11 and 16).
+3. Minion waves spawn at 0:30 (3 Melee + 3 Caster, plus Siege minions every 3rd wave). Stay behind your wave. When an enemy minion’s health bar turns gold, one basic hit finishes it for gold; nearby allies within 1,500 units share 130.4% experience.
+4. Watch the thin windup bar below your resource bar overhead. Move before release to cancel a basic attack or move just after release to orb-walk and kite. Press **1–6** to drink Health Potions or trigger active items (Stridebreaker, Zhonya's Hourglass).
+5. Press **B** to Recall to the Fountain for healing and shopping. The channel takes 8 seconds, or 4 with Hand of Baron. Moving, casting, CC, or unshielded HP damage interrupts recall. Buy and sell at your Fountain or while waiting to respawn.
+6. Break Outer Turret plates before 14:00 for 125g each, push through Outer, Inner, and Inhibitor turrets to destroy an Inhibitor (unleashing Super Minions for 5 minutes), then destroy both Nexus Turrets and the enemy Nexus to win.
+
+The minimap shows your planned route and marks your hero with a green ring and facing arrow. Allied portraits show respawn timers. A pale strip on your health bar shows shields, and a gold trail marks recent damage. After a solo match, **Play again** starts a fresh match with the same hero.
 
 | Input | Action |
 | --- | --- |
 | Click or right-click ground | Move to that point |
 | Click an enemy | Pursue and attack |
+| A then click | Attack enemies along a route, or focus the enemy you clicked |
 | Arrow keys | Move directly |
-| Hold Q, W, E or R | Preview the skill at the cursor, release to cast |
+| Hold Q, W, E or R | Preview the skill at the cursor, release to cast (press again for E2/R2 recasts) |
 | Click a skill, then a point | Cast using the pointer. Self skills activate immediately |
 | Right-click while aiming or Escape | Cancel aim |
+| 1–6 | Use active items or Health Potions in inventory slots 1–6 |
 | Shift | Show basic attack range |
-| B / X | Recall / stop moving |
-| P / Tab | Toggle shop / hold scoreboard |
+| Shift + Q, W, E or R | Learn or upgrade a skill |
+| F | Smite the hovered monster. Without a valid target, Smite picks the lowest-health monster in range. |
+| B / S or X | Recall / stop and hold fire |
+| P / Tab | Toggle item shop / hold scoreboard |
+| Right-click a shop item | Buy directly when in Fountain or dead |
 | Wheel / middle-drag | Zoom / move the camera |
 | Click or drag minimap / right-click minimap | Move the camera / send your hero |
 | Space | Resume following your hero |
@@ -78,25 +88,29 @@ Pick a hero first, then open **Multiplayer**. Choose the same connection mode on
 
 - All modes feed the same [simulation](src/game/game.ts) 20 fixed ticks per second. Positions and orders use integer hundredths of a world unit. The simulation has no wall clock, renderer or random inputs.
 - A human sends only their commands. The host binds each connection to a lobby slot, orders inputs by slot, and issues a frame to all participants. The initial input lead is zero for solo, two ticks for tabs and four for WebRTC. Every peer runs the same lane bots locally. The MOBA uses a host sequencer and reliable ordered frames to support ten slots.
-- Every 60 ticks the host includes a simulation checksum. Clients stop on disagreement. Missing guest input pauses progress for up to 12 seconds before a bot takes over. A background worker supplies timing while animation frames are suspended.
+- Every 60 ticks the host includes a simulation checksum. Clients stop on disagreement. Missing guest input pauses progress for up to 12 seconds before a bot takes over. Guests wait up to 15 seconds for the host so they can receive that handoff. A background worker supplies timing while animation frames are suspended.
 - Team vision limits what the UI displays. Every participant simulates the whole map. Rooms are intended for casual play with trusted peers. There is no authoritative anti-cheat server.
 
 ## Adding a hero model
 
 1. Add `assets/heroes/Name/Name_lowpoly_animated.glb` and `assets/heroes/Name/portrait.webp`. Match the existing 156 × 156 square portraits. Keep Blender projects local. Git ignores them.
-2. Export a skinned model about 1.75 units tall at the origin, facing +Z with +Y up. Include the `idle`, `move`, `attack` and `die` clips. Materials ending in `_LowPoly` receive the enemy cloth tint.
-3. Register the hero and its four skills in [heroes.ts](src/game/heroes.ts). The key doubles as the network hero ID. Add the same key and literal model and portrait URLs to [heroArt.ts](src/render/heroArt.ts). The selector, team lists, HUD and scoreboard all use that portrait.
-4. Map the ability icons in [common.ts](src/ui/common.ts) and effects in [battle.ts](src/render/battle.ts). For new mechanics or bot decisions, update [game.ts](src/game/game.ts). Increment `PROTOCOL` for incompatible gameplay changes so different builds cannot start together.
+2. Export a skinned model about 1.75 units tall at the origin, facing +Z with +Y up. Include the `idle`, `move`, `attack` and `die` clips.
+3. Register the hero, passive, attack release pose and four skills in [heroes.ts](src/game/heroes.ts). The key doubles as the network hero ID. Use it for the model and portrait URLs in [heroArt.ts](src/render/heroArt.ts), the gallery colors in [attunement.ts](src/render/attunement.ts) and the skill icons in [common.ts](src/ui/common.ts).
+4. Add starting items and a suggested build in [items.ts](src/game/items.ts). Implement the mechanics in [game.ts](src/game/game.ts) and bot decisions in [ai.ts](src/game/ai.ts). Increment `PROTOCOL` in [lockstep.ts](src/net/lockstep.ts) for incompatible gameplay changes so different builds cannot start together.
+5. Connect combat events to [impacts](src/render/impacts.ts), [projectiles](src/render/spellArt.ts), [persistent effects](src/render/enchantments.ts) and [combat sounds](src/ui/combatSound.ts). Check the four skills in [effects.test.ts](tests/effects.test.ts) and keep the lobby previews silent.
 
-Original generated environment and skill art, with prompts, are recorded in [ART.md](ART.md).
+Original generated environment, item and skill art, with prompts, are recorded in [ART.md](ART.md).
 
 ## Verification
 
 ```sh
 npm test
 npm run typecheck
+npm run test:balance
 npm run build
 npm run test:browser
 ```
 
-Vitest covers a complete bot match, route planning, combat, goals, recall, respawn, upgrades, command validation, ten simulated participants, disconnections and divergence detection. The browser suite needs installed Google Chrome. It builds and serves the game, checks the five portraits and hero selection at desktop and mobile sizes, runs solo and two-page multiplayer checks and writes screenshots to `.checks/`. It substitutes a local test relay for public signaling while exercising actual WebRTC data channels. It does not exercise internet routing or public relay availability.
+Vitest compares checksums across two simulations for four minutes of game time. It also covers route planning, combat, effects, objectives, recall, respawn, upgrades, command validation, ten simulated participants, disconnections and divergence detection. The balance check rotates both teams across 25 full bot matches and fails if any game reaches 45 minutes without a winner.
+
+The browser suite uses installed Google Chrome by default. Set `CHROME_PATH` to use a specific Chrome or Chromium executable. It builds and serves the game, checks the five portraits and hero selection at desktop and mobile sizes, runs solo and two-page multiplayer checks and writes screenshots to `.checks/`. It substitutes a local test relay for public signaling while exercising actual WebRTC data channels. It does not exercise internet routing or public relay availability.

@@ -1,26 +1,65 @@
-import { Game, Unit, bounty, MP, RECALL } from '../game/game';
+import { Game, Unit, xpToNext, shutdown, smiteDamage } from '../game/game';
 import { STEP, HZ } from '../game/commands';
-import { gear, heroes, keys } from '../game/heroes';
+import { SMITE_CD, SMITE_RECHARGE } from '../game/jungle';
+import { gear, SLOTS, recommended, purchase } from '../game/items';
+import { Shop, itemIcon } from './shop';
+import { heroes, keys, LEVEL_CAP } from '../game/heroes';
 import { heroArt } from '../render/heroArt';
-import { clamp, pt, mapName } from '../game/map';
+import { clamp, pt, mapName, laneNames, MAP_SPAN, LIMIT } from '../game/map';
 import type { Lockstep } from '../net/lockstep';
 import type { BattleView } from '../render/battle';
-import { dialog, el, skillBar, tip, modal, skillTip, notice, dismiss, controls } from './common';
+import {
+  dialog,
+  el,
+  skillBar,
+  tip,
+  modal,
+  skillTip,
+  heroTip,
+  notice,
+  dismiss,
+  controls,
+} from './common';
 import { icon } from './icons';
-import { cue, muted } from './sound';
+import { cue, muted, playCombat, stopSounds } from './sound';
+import { CombatSound } from './combatSound';
 
 const clock = (tick: number) =>
   [Math.floor(tick / HZ / 60), Math.floor(tick / HZ) % 60]
     .map((v) => String(v).padStart(2, '0'))
     .join(':');
-const instructions = 'Destroy both towers in a lane to expose the enemy Core.';
+const instructions =
+  'Break Outer, Inner, and Inhibitor turrets to destroy an Inhibitor, then take the Nexus Turrets and Nexus.';
 const width = (n: string, v: number) =>
   (el(n).style.width = Math.max(0, Math.min(100, v * 100)) + '%');
+const kills = (g: Game, team: number) =>
+  g.heroes.reduce((n, u) => n + (u.team === team ? u.kills : 0), 0);
 const text = (n: string, t: string | number) => {
   const a = el(n);
   if (a.textContent !== String(t)) a.textContent = String(t);
 };
+// Cooldowns count up to readiness clockwise. Use tenths in the final second.
+function cooldown(button: HTMLElement, ticks: number, max: number, label: string) {
+  const cooling = ticks > 0;
+  if (cooling)
+    button.style.setProperty('--remaining', Math.min(100, (100 * ticks) / Math.max(max, 1)) + '%');
+  const wasCooling = button.classList.contains('cooling');
+  button.classList.toggle('cooling', cooling);
+  if (cooling || wasCooling)
+    button.classList.toggle(
+      'refreshed',
+      wasCooling && !cooling && !button.classList.contains('unavailable'),
+    );
+  const value = !cooling
+    ? label
+    : ticks < HZ
+      ? (Math.ceil((ticks * 10) / HZ) / 10).toFixed(1)
+      : String(Math.ceil(ticks / HZ));
+  const counter = button.querySelector('span')!;
+  if (counter.textContent !== value) counter.textContent = value;
+}
 const arena = el('#arena');
+
 export class Session {
   readonly g: Game;
   readonly hero: Unit;
@@ -37,16 +76,21 @@ export class Session {
   private state: 'playing' | 'menu' | 'controls' | 'shop' | 'leave' | 'end' = 'playing';
   private ended = false;
   private inputButtons: HTMLButtonElement[] = [];
-  private shopGold = -1;
+  private store?: Shop;
+  private inventory = '-';
+  private attackMove = false;
+  private audio = new CombatSound();
+
   constructor(
     private match: Lockstep,
     private view: BattleView,
-    private quit: () => void,
+    private quit: (again?: boolean) => void,
   ) {
     this.g = match.game;
     this.hero = match.hero;
     this.solo = match.link.mode === 'solo';
     const p = this.hero;
+    const resClass = heroes[p.hero].resource;
     arena.hidden = false;
     arena.innerHTML = `<canvas id="fx"></canvas>
     <div class="score"><b id="friendly">0</b><img class="battleCrest" src="${import.meta.env.BASE_URL}crest.svg" alt=""><b id="enemy">0</b><time id="time">00:00</time><div class="coreBar"><i id="ourCore"></i><i id="theirCore"></i></div></div>
@@ -55,22 +99,25 @@ export class Session {
       .filter((a) => a.team === p.team && a !== p)
       .map(
         (u) =>
-          `<button data-ally="${u.id}" title="Follow ${u.name}"><img alt="${u.name}" src="${heroArt[u.hero].portrait}"><span><i id="hp${u.id}"></i></span></button>`,
+          `<button data-ally="${u.id}" title="View ${u.name}"><img alt="${u.name}" src="${heroArt[u.hero].portrait}"><time id="revive${u.id}"></time><span><i id="hp${u.id}"></i></span></button>`,
       )
       .join('')}</div>
     <div id="feed"></div>
-    <div id="objective"><strong>${mapName}</strong>${instructions}</div><div id="status" hidden></div>
+    <div id="objective"><strong>${mapName}</strong><div>${p.lane === 3 ? 'Jungle · Buy Scorchclaw Pup' : laneNames[p.lane] + ' lane · Spend your starting gold'} <kbd>P</kbd> Shop</div><small>First wave 0:30 &nbsp; ◆ &nbsp; Jungle 1:30 &nbsp; ◆ &nbsp; Drake 5:00</small></div><div id="status" hidden></div>
     <div class="hud">
      <button class="identity" data-do="follow" title="Center camera (Space)"><img src="${heroArt[p.hero].portrait}" alt="${heroes[p.hero].name}"><b id="level">1</b></button>
-     <div class="vitals"><div><strong>${heroes[p.hero].name}</strong><span id="kda"></span></div>
-      <div class="meter"><i id="hp"></i><span id="hpText"></span></div>
-      <div class="meter mp"><i id="mp"></i><span id="mpText"></span></div>
+     <div class="vitals"><div><strong>${heroes[p.hero].name}</strong><span id="passiveBadge"></span><span id="kda"></span></div>
+      <div class="meter"><i id="hpTrail"></i><i id="hp"></i><i id="barrier"></i><span id="hpText"></span></div>
+      <div class="meter mp ${resClass}"><i id="mp"></i><span id="mpText"></span></div>
       <div class="xp"><i id="xp"></i></div>
      </div>
-     <div class="skills">${skillBar(p.hero)}<button class="ability recall" title="Recall to base (B)" aria-label="Recall" data-do="recall">${icon('home')}<kbd>B</kbd></button></div>
-     <button class="shopOpen" data-do="shop" title="Item shop (P)"><span>${icon('coin')}<b id="gold"></b></span>Shop <kbd>P</kbd></button>
+     <div class="skills">${skillBar(p.hero, true)}<button class="ability smite" id="smiteBtn" title="Smite neutral monster · 600–1200 True Damage (F)" aria-label="Smite" data-do="smite"><i></i><b id="smiteVal">600</b><span id="smiteCd"></span><kbd>F</kbd></button><button class="ability recall" title="Recall to base · 8s / 4s Baron (B)" aria-label="Recall" data-do="recall"><kbd>B</kbd></button></div>
+     <div class="shopBox">
+      <button class="shopOpen" data-do="shop" title="Item shop (P)"><span>${icon('coin')}<b id="gold"></b></span>Shop <kbd>P</kbd></button>
+      <div id="equipped"></div>
+     </div>
     </div>
-    <canvas width="360" height="360" id="mini" aria-label="${mapName} minimap" title="${mapName}"></canvas>
+    <canvas width="540" height="540" id="mini" aria-label="${mapName} minimap" title="${mapName}"></canvas>
     <button id="recenter" class="outlined" data-do="follow" hidden>Follow hero</button>
     <div id="board" hidden></div>`;
     this.inputButtons = Array.from(arena.querySelectorAll<HTMLButtonElement>('[data-skill]'));
@@ -83,6 +130,7 @@ export class Session {
       this.worker.onmessage = () => this.advance(performance.now());
     }
   }
+
   private get paused() {
     return this.solo && this.state !== 'playing';
   }
@@ -102,27 +150,45 @@ export class Session {
     this.pan = false;
     this.hold = -1;
     this.view.aim = -1;
-    this.view.range = false;
+    this.attackMove = this.view.range = false;
     tip.hidden = true;
     el('#board').hidden = true;
   }
+
   private cast(index: number) {
     const p = this.hero,
-      s = heroes[p.hero].skills[index];
+      h = heroes[p.hero];
     this.hold = this.view.aim = -1;
     tip.hidden = true;
     if (!p.alive) return;
-    if (index === 3 && p.level < 3) {
-      notice('Ultimate unlocks at level 3');
+    if (p.isRecastReady(index, this.g.tick)) {
+      this.match.issue({ type: 'cast', index, ...this.view.cursor });
+      return;
+    }
+    if (index === 3 && p.level < 6) {
+      notice('Ultimate unlocks at level 6');
+      return;
+    }
+    if (!p.ranks[index] && !p.canLearn(index)) {
+      notice('You need a skill point');
+      return;
+    }
+    if (p.hero === 'fee' && index === 0 && p.focusStacks < 4) {
+      notice('Requires 4 Focus stacks from basic attacks');
+      return;
+    }
+    if (h.skills[index].maxCharges && p.ranks[index] > 0 && p.eCharges <= 0) {
+      notice('Hawkshot is recharging');
       return;
     }
     if (p.cooldowns[index]) return;
-    if (p.mana < s.mana) {
-      notice('Not enough mana');
+    if (h.resource !== 'none' && p.mana < p.skillCost(index)) {
+      notice(h.resource === 'energy' ? 'Not enough Energy' : 'Not enough Mana');
       return;
     }
     this.match.issue({ type: 'cast', index, ...this.view.cursor });
   }
+
   private bind() {
     const opts = { signal: this.abort.signal };
     const view = this.view,
@@ -136,9 +202,7 @@ export class Session {
     screen.addEventListener(
       'pointermove',
       (e) => {
-        if (this.pan) {
-          view.pan(e.clientX - this.x, e.clientY - this.y);
-        }
+        if (this.pan) view.pan(e.clientX - this.x, e.clientY - this.y);
         point(e);
       },
       opts,
@@ -154,6 +218,17 @@ export class Session {
           this.pan = true;
           screen.setPointerCapture(e.pointerId);
           e.preventDefault();
+          return;
+        }
+        if (this.attackMove) {
+          this.attackMove = view.range = false;
+          if (e.button === 0 && this.hero.alive) {
+            if (view.hover >= 0) this.match.issue({ type: 'attack', id: view.hover });
+            else {
+              this.match.issue({ type: 'attackMove', ...view.cursor });
+              view.moveMark(view.cursor);
+            }
+          }
           return;
         }
         if (view.aim >= 0) {
@@ -178,7 +253,11 @@ export class Session {
       'wheel',
       (e) => {
         e.preventDefault();
-        view.zoom = clamp(view.zoom + Math.sign(e.deltaY) * 1.75, 36, 15);
+        const steps =
+          e.deltaMode === WheelEvent.DOM_DELTA_PIXEL
+            ? clamp(e.deltaY / 78, 1)
+            : Math.sign(e.deltaY);
+        view.zoomBy(steps * 1.75);
       },
       { ...opts, passive: false },
     );
@@ -186,12 +265,24 @@ export class Session {
     window.addEventListener(
       'keydown',
       (e) => {
-        if (e.altKey || e.ctrlKey || e.metaKey || this.ended) return;
+        if (e.altKey || e.metaKey) return;
         const k = e.key.toUpperCase();
-        if (k === 'TAB' || k === ' ') e.preventDefault();
+        if (this.ended) {
+          if (k === 'ESCAPE' && !e.repeat) this.quit();
+          return;
+        }
+        if (e.ctrlKey || (e.shiftKey && keys.includes(k))) {
+          const index = keys.indexOf(k);
+          if (index !== -1 && modal.hidden) {
+            e.preventDefault();
+            if (!e.repeat && this.hero.canLearn(index)) this.match.issue({ type: 'learn', index });
+          }
+          return;
+        }
+        if (modal.hidden && (k === 'TAB' || k === ' ')) e.preventDefault();
         if (e.repeat) return;
         if (k === 'ESCAPE') {
-          if (view.aim !== -1 || !el('#board').hidden) this.stopInput();
+          if (this.attackMove || view.aim !== -1 || !el('#board').hidden) this.stopInput();
           else this.state === 'playing' ? this.menu() : this.action('close');
           return;
         }
@@ -200,8 +291,18 @@ export class Session {
           return;
         }
         if (!modal.hidden) return;
+        // Hotkeys 1..6 activate item slots (Health Potion, Stridebreaker, Zhonya's Hourglass)
+        if (e.key >= '1' && e.key <= '6') {
+          this.match.issue({ type: 'useItem', index: Number(e.key) - 1 });
+          return;
+        }
         const i = keys.indexOf(k);
+        if (k === 'A') {
+          this.hold = view.aim = -1;
+          this.attackMove = view.range = true;
+        }
         if (i >= 0) {
+          if (this.attackMove) this.attackMove = view.range = false;
           this.hold = view.aim = i;
           view.pointer(this.x, this.y);
         }
@@ -213,8 +314,12 @@ export class Session {
         if (k === ' ') this.action('follow');
         if (k === 'TAB') this.board(true);
         if (k === 'SHIFT') view.range = true;
+        if (k === 'F') this.action('smite');
         if (k === 'B') this.action('recall');
-        if (k === 'X') this.match.issue({ type: 'stop' });
+        if (k === 'X' || k === 'S') {
+          this.stopInput();
+          this.match.issue({ type: 'stop' });
+        }
       },
       opts,
     );
@@ -224,31 +329,51 @@ export class Session {
         const k = e.key.toUpperCase();
         if (this.keySet.delete(e.key)) this.walk();
         if (k === 'TAB') this.board(false);
-        if (k === 'SHIFT') view.range = false;
+        if (k === 'SHIFT' && !this.attackMove) view.range = false;
         const i = keys.indexOf(k);
         if (i >= 0 && this.hold === i && this.state === 'playing') this.cast(i);
       },
       opts,
     );
+
+    const portrait = el('.identity');
+    portrait.onmouseenter = () => heroTip(this.hero.hero, portrait, this.hero);
+    portrait.onmouseleave = () => (tip.hidden = true);
+
+    el('#equipped').onclick = (e) => {
+      const b = (e.target as Element).closest<HTMLButtonElement>('[data-use-slot]');
+      if (b) this.match.issue({ type: 'useItem', index: Number(b.dataset.useSlot) });
+    };
+
     this.inputButtons.forEach((b, i) => {
-      b.onmouseenter = () => skillTip(this.hero.hero, i, b);
+      const learn = el<HTMLButtonElement>('[data-learn="' + i + '"]');
+      learn.onclick = () => this.match.issue({ type: 'learn', index: i });
+      b.onmouseenter = () => skillTip(this.hero.hero, i, b, this.hero);
       b.onmouseleave = () => (tip.hidden = true);
       b.onclick = () => {
         tip.hidden = true;
-        const s = heroes[this.hero.hero].skills[i];
-        if (s.shape === 'self' || !this.hero.canCast(i)) this.cast(i);
+        if (this.attackMove) this.attackMove = view.range = false;
+        if (this.hero.aimShape(i, this.g.tick) === 'self' || !this.hero.canCast(i, this.g.tick))
+          this.cast(i);
         else {
           view.aim = view.aim === i ? -1 : i;
           this.hold = -1;
         }
       };
     });
+
     const map = el('#mini');
     const mapPos = (e: PointerEvent) => {
       const rect = map.getBoundingClientRect();
       return pt(
-        clamp(Math.round(((e.clientX - rect.left) / rect.width - 0.5) * 10000), 4640),
-        clamp(Math.round(((e.clientY - rect.top) / rect.height - 0.5) * 10000), 4640),
+        clamp(
+          Math.round(((e.clientX - rect.left - map.clientLeft) / map.clientWidth - 0.5) * MAP_SPAN),
+          LIMIT,
+        ),
+        clamp(
+          Math.round(((e.clientY - rect.top - map.clientTop) / map.clientHeight - 0.5) * MAP_SPAN),
+          LIMIT,
+        ),
       );
     };
     map.oncontextmenu = (e) => e.preventDefault();
@@ -269,14 +394,17 @@ export class Session {
       .querySelectorAll<HTMLButtonElement>('[data-ally]')
       .forEach((b) => (b.onclick = () => view.focus(this.g.heroes[Number(b.dataset.ally)])));
   }
+
   private resume() {
     this.state = 'playing';
+    this.store = undefined;
     dismiss();
     this.prev = performance.now();
     this.accumulator = 0;
   }
   private menu() {
     this.stopInput();
+    if (this.solo) stopSounds();
     this.state = 'menu';
     dialog(
       `<div class="overline">${mapName}</div><h2>${this.solo ? 'Paused' : 'Match menu'}</h2><p>${this.solo ? instructions : 'The online match keeps running.'}</p>
@@ -313,6 +441,21 @@ export class Session {
       case 'recall':
         this.match.issue({ type: 'recall' });
         break;
+      case 'smite': {
+        const hovered = this.g.get(this.view.hover);
+        const id = hovered?.kind === 'monster' && hovered.alive ? hovered.id : -1;
+        if (this.hero.smiteCharges <= 0) {
+          notice('Smite is recharging');
+          return;
+        }
+        if (this.hero.smiteCd > 0) return;
+        this.match.issue({ type: 'smite', id });
+        break;
+      }
+      case 'shopRecall':
+        this.resume();
+        this.match.issue({ type: 'recall' });
+        break;
       case 'shop':
         this.shop();
         break;
@@ -324,50 +467,48 @@ export class Session {
       case 'exit':
         this.quit();
         break;
+      case 'again':
+        if (this.ended && this.solo) this.quit(true);
+        break;
     }
   }
+
   private board(visible: boolean) {
     const board = el('#board');
     board.hidden = !visible;
+    el('#objective').hidden = visible || this.g.tick > 140;
     if (!visible) return;
-    const row = (u: Unit) =>
-      `<div class="stat ${u === this.hero ? 'mine' : ''}"><span><img src="${heroArt[u.hero].portrait}" alt="${heroes[u.hero].name}" title="${heroes[u.hero].name}">${u.name} ${u.bot ? '<small>AI</small>' : ''}</span><b>${u.level}</b><b>${u.kills} / ${u.deaths} / ${u.assists}</b><b>${u.cs}</b><b>${u.gold}</b></div>`;
+    const row = (u: Unit) => {
+      const bounty = shutdown(u.spree);
+      return `<div class="stat ${u === this.hero ? 'mine' : ''}"><span><img src="${heroArt[u.hero].portrait}" alt="${heroes[u.hero].name}" title="${heroes[u.hero].name} (${heroes[u.hero].lolChampion})">${u.name} ${u.bot ? '<small>AI</small>' : ''}${bounty ? `<small class="bounty">+${bounty}g</small>` : ''}</span><b>${u.level}</b><b>${u.kills} / ${u.deaths} / ${u.assists}</b><b>${u.cs}</b><b>${u.earned}</b><span class="loadout">${u.items.map(itemIcon).join('')}</span></div>`;
+    };
     board.innerHTML = [0, 1]
       .map(
         (team) =>
-          `<div class="stat heading"><strong>${team === 0 ? 'Azure' : 'Ember'}</strong><span>Lvl</span><span>K / D / A</span><span>CS</span><span>Gold</span></div>${this.g.heroes
+          `<div class="stat heading"><strong>${team === 0 ? 'Azure' : 'Ember'} · ${this.g.drakes[team]} Drake${this.g.drakes[team] === 1 ? '' : 's'}${this.g.barons[team] ? ` · ${this.g.barons[team]} Baron` : ''}${this.g.soulTeam === team ? ' · Soul' : ''}</strong><span>Lvl</span><span>K / D / A</span><span>CS</span><span>Gold</span><span>Items</span></div>${this.g.heroes
             .filter((u) => u.team === team)
             .map(row)
             .join('')}`,
       )
       .join('');
   }
+
   private shop() {
     this.stopInput();
+    if (this.solo) stopSounds();
     this.state = 'shop';
-    const u = this.hero;
-    this.shopGold = u.gold;
-    dialog(
-      `<h2>Item shop</h2><p>${icon('coin')} ${u.gold} gold &nbsp;·&nbsp; Upgrade each item up to three times</p>
-    <div class="gear">${gear
-      .map(
-        (
-          item,
-          i,
-        ) => `<button data-item="${i}" ${u.gold < item.price || u.items[i] >= 3 || !u.alive ? 'disabled' : ''}>${icon(item.icon)}
-      <span><strong>${item.name} &nbsp; ${u.items[i]}/3</strong>${item.description}</span><b>${u.items[i] >= 3 ? 'Max' : item.price}</b></button>`,
-      )
-      .join('')}</div>
-    <button data-do="close" class="outlined">Back to battle</button>`,
-      'store',
+    this.store = new Shop(
+      this.hero,
+      (type, index) => {
+        if (this.match.trade(type, index)) {
+          this.events();
+          this.hud();
+        }
+      },
+      this.g.tick,
     );
-    modal.querySelectorAll<HTMLButtonElement>('[data-item]').forEach((b, i) => {
-      b.onclick = () => {
-        this.match.issue({ type: 'buy', index: i });
-        this.resume();
-      };
-    });
   }
+
   private feed(s: string, killer?: Unit, victim?: Unit) {
     const item = document.createElement('div');
     item.textContent = s;
@@ -381,8 +522,9 @@ export class Session {
       else item.append(portrait);
     }
     el('#feed').prepend(item);
-    window.setTimeout(() => item.remove(), 3600);
+    window.setTimeout(() => item.remove(), 3800);
   }
+
   private events() {
     for (const e of this.g.effects) {
       const target = this.g.get(e.to),
@@ -396,73 +538,202 @@ export class Session {
           );
         if (target.kind === 'tower')
           this.feed(
-            target.team === this.hero.team ? 'An allied tower fell' : 'Enemy tower destroyed',
+            target.team === this.hero.team
+              ? `An allied ${target.idLabel} fell`
+              : `Enemy ${target.idLabel} destroyed`,
           );
-        if (target === this.hero || from === this.hero) cue('kill');
+      }
+      if (e.kind === 'inhib' && target) {
+        this.feed(
+          target.team === this.hero.team
+            ? `Allied ${laneNames[target.lane]} Inhibitor destroyed!`
+            : `Enemy ${laneNames[target.lane]} Inhibitor destroyed — Super Minions deployed!`,
+        );
+      }
+      if (e.kind === 'objective' && from) {
+        const teamName = from.team === 0 ? 'Azure' : 'Ember';
+        const msg =
+          e.value === 5
+            ? `${teamName} slew Baron Nashor — Hand of Baron!`
+            : e.value === 4
+              ? `${teamName} slew Rift Herald — Siege Ram deployed!`
+              : e.value === 3
+                ? `${teamName} slew Elder Dragon — Aspect of the Dragon!`
+                : e.value === 2
+                  ? `${teamName} claimed the Dragon Soul!`
+                  : `${teamName} slew the ${target?.idLabel ?? 'Elemental Drake'}!`;
+        this.feed(msg, from);
+        cue('level');
       }
       if (e.from === this.hero.id) {
-        if (e.kind === 'cast') cue('cast');
-        if (e.kind === 'attack') cue('slash');
         if (e.kind === 'level') {
           cue('level');
-          notice('Level ' + this.hero.level + (this.hero.level === 3 ? ' · Ultimate ready' : ''));
+          notice(
+            'Level ' +
+              this.hero.level +
+              (this.hero.canLearn(3) ? ' · Ultimate upgrade available' : ' · +1 skill point'),
+          );
         }
         if (e.kind === 'blocked')
-          notice(target?.kind === 'core' ? instructions : 'Destroy the outer tower first');
-        if (e.kind === 'buy') {
+          notice(target?.kind === 'core' ? instructions : 'Destroy the outer structures first');
+        if (e.kind === 'buy' || e.kind === 'sell') {
           cue('buy');
-          notice(gear[e.value].name + ' equipped');
+          if (this.state !== 'shop')
+            notice(gear[e.value].name + (e.kind === 'buy' ? ' equipped' : ' sold'));
         }
         if (e.kind === 'spawn' || e.kind === 'recall') this.view.follow = true;
       }
-      if (e.to === this.hero.id && e.kind === 'hit') cue('impact');
     }
   }
+
   private hud() {
     const p = this.hero,
       g = this.g,
-      team = p.team;
+      team = p.team,
+      h = heroes[p.hero];
     text('#time', clock(g.tick));
-    const score = (team: number) =>
-      g.heroes.filter((u) => u.team === team).reduce((n, u) => n + u.kills, 0);
-    text('#friendly', score(team));
-    text('#enemy', score(1 - team));
+    text('#friendly', kills(g, team));
+    text('#enemy', kills(g, 1 - team));
     width('#ourCore', g.cores[team].hp / g.cores[team].max);
     width('#theirCore', g.cores[1 - team].hp / g.cores[1 - team].max);
     width('#hp', p.hp / p.max);
-    width('#mp', p.mana / MP);
-    width('#xp', p.level === 12 ? 1 : p.xp / bounty(p.level));
-    text('#hpText', p.hp + ' / ' + p.max);
-    text('#mpText', p.mana + ' / ' + MP);
+    width('#hpTrail', p.hp / p.max);
+    const shield = p.totalShield;
+    width('#barrier', shield / p.max);
+    text('#hpText', p.hp + ' / ' + p.max + (shield ? '  +' + shield : ''));
+
+    if (h.resource === 'none') {
+      width('#mp', p.courageStacks / 120);
+      text('#mpText', `Courage ${p.courageStacks} / 120`);
+    } else {
+      const rMax = Math.max(1, p.resourceMax);
+      width('#mp', p.mana / rMax);
+      text('#mpText', p.mana + ' / ' + rMax);
+    }
+
+    const badge =
+      p.hero === 'fee'
+        ? p.qActive > 0
+          ? 'Flurry'
+          : `Focus ${p.focusStacks}/4`
+        : p.hero === 'azura'
+          ? p.echoCount === 2
+            ? 'Echo Ready!'
+            : `Echo ${p.echoCount}/2`
+          : p.hero === 'masamune'
+            ? p.passiveReady > 0
+              ? 'Kama Ready'
+              : p.invis
+                ? 'Shroud'
+                : ''
+            : p.hero === 'lancelot'
+              ? p.qEmpower > 0
+                ? 'Strike Ready'
+                : ''
+              : p.clawId >= 0
+                ? 'E2 Blink'
+                : '';
+    const buffs: string[] = [];
+    if (p.blueBuff > 0) buffs.push('Blue');
+    if (p.redBuff > 0) buffs.push('Red');
+    if (p.baronBuff > 0) buffs.push('Baron');
+    if (p.elderBuff > 0) buffs.push('Elder');
+    text('#passiveBadge', [badge, ...buffs].filter(Boolean).join(' · '));
+
+    const smiteBtn = el('#smiteBtn');
+    const sDmg = smiteDamage(p, g.tick);
+    text('#smiteVal', sDmg);
+    const empty = p.smiteCharges === 0;
+    const smiteWait = Math.max(p.smiteCd, empty ? p.smiteRecharge : 0);
+    smiteBtn.classList.toggle('unavailable', empty || p.smiteCd > 0 || !p.alive);
+    cooldown(smiteBtn, smiteWait, empty ? SMITE_RECHARGE : SMITE_CD, String(p.smiteCharges));
+    el('.hud .recall').classList.toggle('aiming', p.recall > 0);
+    smiteBtn.title = `Smite neutral monster (${sDmg} True Damage · ${p.smiteCharges}/2 charges · F)`;
+
+    width('#xp', p.level === LEVEL_CAP ? 1 : p.xp / xpToNext(p.level));
     text('#kda', p.kills + ' / ' + p.deaths + ' / ' + p.assists);
     text('#level', p.level);
     text('#gold', p.gold);
-    for (const u of g.heroes) if (u.team === team && u !== p) width('#hp' + u.id, u.hp / u.max);
+
+    const invKey = p.items.join(',') + '|' + p.itemCds.map((c) => Math.ceil(c / HZ)).join(',');
+    if (invKey !== this.inventory) {
+      this.inventory = invKey;
+      el('#equipped').innerHTML = Array.from({ length: SLOTS }, (_, slot) => {
+        const id = p.items[slot];
+        if (id === undefined) return '<i class="emptySlot"></i>';
+        const cd = Math.ceil(p.itemCds[slot] / HZ);
+        const active = gear[id].active ? ` data-use-slot="${slot}"` : '';
+        return `<button class="hudItem"${active} title="${gear[id].name} (${slot + 1})">${itemIcon(id)}<kbd>${slot + 1}</kbd>${cd > 0 ? `<em>${cd}</em>` : ''}</button>`;
+      }).join('');
+    }
+
+    const next = recommended(p.hero, p.items, p.gold, g.tick, p.lane === 3);
+    el('.shopOpen').classList.toggle(
+      'affordable',
+      p.canShop && next >= 0 && p.gold >= purchase(p.items, next).cost,
+    );
+    for (const u of g.heroes)
+      if (u.team === team && u !== p) {
+        width('#hp' + u.id, u.hp / u.max);
+        text('#revive' + u.id, u.alive ? '' : Math.ceil(u.respawn / HZ));
+      }
+
     this.inputButtons.forEach((b, i) => {
       const n = p.cooldowns[i],
-        locked = i === 3 && p.level < 3;
-      b.classList.toggle('unavailable', !p.canCast(i));
-      b.classList.toggle('aiming', i === this.view.aim);
-      b.querySelector('i')!.style.height =
-        (100 * n) / (heroes[p.hero].skills[i].cooldown * HZ) + '%';
-      b.querySelector('span')!.textContent = locked ? 'Lv 3' : n ? String(Math.ceil(n / HZ)) : '';
+        locked = i === 3 && p.level < 6;
+      const recast = p.isRecastReady(i, g.tick);
+      const slot = b.parentElement!;
+      slot.querySelector<HTMLButtonElement>('[data-learn]')!.hidden = !p.canLearn(i);
+      slot
+        .querySelectorAll('.ranks i')
+        .forEach((pip, k) => pip.classList.toggle('filled', k < p.ranks[i]));
+      b.classList.toggle('unavailable', !p.canCast(i, g.tick));
+      b.classList.toggle('aiming', i === this.view.aim || recast);
+      const charges = !!h.skills[i].maxCharges && p.ranks[i] > 0;
+      const waiting = charges && !p.eCharges;
+      const label = locked ? 'Lv 6' : recast ? keys[i] + '2' : charges ? String(p.eCharges) : '';
+      b.classList.toggle('charges', charges);
+      cooldown(
+        b,
+        recast || locked ? 0 : waiting ? p.eRecharge : n,
+        waiting ? p.rechargeTicks(i) : p.cooldown(i),
+        label,
+      );
     });
+
+    const danger = g.towers.some((t) => t.targeting(p));
     const message = this.match.waiting
       ? 'Waiting for players…'
       : !p.alive
         ? 'Respawn in ' + Math.ceil(p.respawn / HZ) + 's'
         : p.recall
           ? 'Recalling  ·  ' + Math.ceil(p.recall / HZ) + 's'
-          : p.stun
-            ? 'Stunned'
-            : '';
+          : p.stasis
+            ? 'Stasis (Invulnerable)'
+            : p.stun
+              ? 'Stunned'
+              : p.charm
+                ? 'Charmed'
+                : p.root
+                  ? 'Rooted'
+                  : p.silence
+                    ? 'Silenced'
+                    : danger
+                      ? 'Turret Aggro · Leave the red circle'
+                      : p.hold
+                        ? 'Holding fire'
+                        : this.attackMove
+                          ? 'Click to attack-move'
+                          : '';
     const status = el('#status');
     status.hidden = !message;
+    status.classList.toggle('threat', danger);
     status.textContent = message;
-    if (p.recall) status.style.setProperty('--recall', (1 - p.recall / RECALL) * 100 + '%');
+    if (p.recall)
+      status.style.setProperty('--recall', (1 - p.recall / p.recallDuration) * 100 + '%');
     else status.style.setProperty('--recall', '0%');
-    el('#objective').hidden = g.tick > 100;
-    if (this.state === 'shop' && this.shopGold !== p.gold) this.shop();
+    el('#objective').hidden = g.tick > 140 || !el('#board').hidden;
+    if (this.state === 'shop') this.store?.update(g.tick);
     if (!el('#board').hidden && g.tick % 10 === 0) this.board(true);
   }
 
@@ -473,12 +744,37 @@ export class Session {
     this.worker?.terminate();
     const g = this.g,
       p = this.hero;
-    const result = this.match.error ? 'Match ended' : g.winner === p.team ? 'Victory' : 'Defeat';
-    dialog(`<div class="overline">${mapName}</div><h2>${result}</h2><p>${this.match.error || 'The ' + (g.winner === 0 ? 'Ember' : 'Azure') + ' Core has fallen.'}</p>
-    <p>${clock(g.tick)} &nbsp; · &nbsp; ${heroes[p.hero].name} &nbsp; · &nbsp; Level ${p.level}</p>
-    <div class="rows"><div>Kills / Deaths / Assists <b>${p.kills} / ${p.deaths} / ${p.assists}</b></div><div>Minion kills <b>${p.cs}</b></div></div>
-    <button class="gold" data-do="exit">Hero select</button>`);
+    stopSounds();
+    el('#notice').hidden = true;
+    const win = g.winner === p.team;
+    const outcome = this.match.error ? 'interrupted' : win ? 'victory' : 'defeat';
+    if (outcome !== 'interrupted') cue(outcome);
+    const result = this.match.error ? 'Match ended' : win ? 'Victory' : 'Defeat';
+    const h = heroes[p.hero];
+    const slots = Array.from({ length: SLOTS }, (_, i) =>
+      p.items[i] === undefined ? '<i class="emptySlot"></i>' : itemIcon(p.items[i]),
+    );
+    dialog(
+      `<div class="overline">${mapName} · ${clock(g.tick)}</div>
+    <h2>${result}</h2>
+    <div class="resultScore">
+      <div>Allied kills<b>${kills(g, p.team)}</b></div>
+      <div class="medal"><img src="${heroArt[p.hero].portrait}" alt="${h.name}"><b>${h.name} · Lv ${p.level}</b></div>
+      <div>Enemy kills<b>${kills(g, 1 - p.team)}</b></div>
+    </div>
+    <p>${this.match.error || 'The ' + (g.winner === 0 ? 'Ember' : 'Azure') + ' Nexus has been destroyed.'}</p>
+    <div class="resultStats">
+      <div>K / D / A<b>${p.kills} / ${p.deaths} / ${p.assists}</b></div>
+      <div>Creep score<b>${p.cs}</b></div>
+      <div>Gold earned<b>${p.earned}</b></div>
+    </div>
+    <div class="loadout" aria-label="Final items">${slots.join('')}</div>
+    <div class="buttons"><button class="${this.solo ? 'outlined' : 'gold'}" data-do="exit">Hero select</button>
+    ${this.solo ? '<button class="gold" data-do="again">Play again</button>' : ''}</div>`,
+      'results ' + outcome,
+    );
   }
+
   private advance(now: number) {
     if (this.ended || now < this.prev) return;
     const dt = now - this.prev;
@@ -492,7 +788,9 @@ export class Session {
         break;
       }
       this.events();
-      this.view.sync();
+      const { events, center } = this.view.sync();
+      if (!muted && !document.hidden)
+        this.audio.tick(this.g, this.hero, events, center, playCombat);
       this.accumulator -= STEP;
       changed = true;
       if (this.g.winner !== -1) break;
@@ -500,13 +798,16 @@ export class Session {
     if (changed || this.match.waiting) this.hud();
     if (this.g.winner !== -1 || this.match.error) this.finish();
   }
+
   draw(now: number, dt: number) {
     this.advance(now);
     if (!this.pan) this.view.pointer(this.x, this.y);
     el('#recenter').hidden = this.view.follow;
-    this.view.draw(this.paused || this.ended ? 0 : dt);
+    this.view.draw(this.paused || this.ended ? 0 : dt, this.accumulator / STEP);
   }
+
   destroy() {
+    stopSounds();
     this.worker?.terminate();
     this.abort.abort();
     this.view.clear();

@@ -1,0 +1,627 @@
+/* The plinth, shadow and model share a center with the painted foreground. */
+#shade {
+  background: linear-gradient(180deg, #2c190c25, transparent 21% 71%, #37110f88 91%);
+}
+#shadow {
+  position: absolute;
+  left: 62.4%;
+  top: 74%;
+  transform: translate(-50%, -50%);
+  width: 36vh;
+  height: 6.2vh;
+  background: radial-gradient(ellipse, #27151def 2%, #5421089e 25%, transparent 67%);
+}
+#rotate {
+  position: absolute;
+  left: 41%;
+  width: 43%;
+  height: 69%;
+  top: 10%;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+#rotate:active {
+  cursor: grabbing;
+}
+.rotateHint {
+  display: flex;
+  align-items: center;
+  position: absolute;
+  left: 62.4%;
+  top: 79.35%;
+  transform: translate(-50%, -50%);
+  gap: 0.55em;
+  padding: 0.28em 1em;
+  color: #fff1bd;
+  background: #381b11ba;
+  border-radius: 5em;
+  font: 400 min(1.32vw, 2.1vh) var(--display);
+  white-space: nowrap;
+  text-shadow: 0 2px #421b14;
+}
+header,
+footer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 3.2vw;
+}
+header {
+  height: 14.2%;
+}
+.brand,
+nav {
+  display: flex;
+  align-items: center;
+}
+.brand {
+  font: 400 min(4.2vw, 7.5vh)/1 var(--logo);
+  letter-spacing: 0.025em;
+  gap: 0.15em;
+  transform: rotate(-3deg);
+  filter: drop-shadow(0 0.072em 0 #472015) drop-shadow(0 0.045em 0.04em #200d0c85);
+}
+.brand b {
+  padding: 0.17em 0.13em 0;
+  font-weight: 400;
+  color: #ffcd38;
+  position: relative;
+  background: linear-gradient(#fffabc 19%, #ffdf53 37%, #ffbc1c 63%, #ee710b 72%, #ffd74e 88%);
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.brand b:before {
+  content: 'Pridefall';
+  position: absolute;
+  inset: 0.17em 0.13em 0;
+  -webkit-text-stroke: 0.14em #3d1813;
+  -webkit-text-fill-color: #3d1813;
+  z-index: -1;
+  paint-order: stroke fill;
+}
+
+.standard {
+  display: grid;
+  place-items: center;
+  width: 1.39em;
+  aspect-ratio: 1/1.1;
+  clip-path: polygon(0 12%, 50% 0, 100% 12%, 93% 68%, 80% 82%, 50% 100%, 19% 82%, 7% 68%);
+  background: linear-gradient(135deg, #ffef8d, #cc701b, #ffdf62);
+  position: relative;
+}
+.standard:before {
+  content: '';
+  position: absolute;
+  inset: 7%;
+  background: linear-gradient(105deg, #c72a12, #931017);
+  clip-path: inherit;
+}
+.standard img {
+  width: 84%;
+  position: relative;
+  filter: drop-shadow(0 0.04em 0.02em #300b12);
+}
+nav {
+  font-size: min(1.51vw, 2.72vh);
+  gap: 0.93em;
+}
+nav i {
+  display: none;
+}
+nav .plain:first-child {
+  width: auto;
+  padding: 0 0.94em;
+  gap: 0.48em;
+  border-radius: 1.5em;
+}
+#heroInfo {
+  --card: min(37.5vw, 64vh);
+  position: absolute;
+  top: 46.8%;
+  left: 2.55%;
+  width: var(--card);
+  height: min(65.8vh, 47.5vw);
+  transform: translateY(-50%);
+  color: #4c281a;
+  text-align: center;
+  font-size: calc(var(--card) * 0.032);
+  background: url(/chronicle.png) center / 100% 100% no-repeat;
+  filter: drop-shadow(0 0.42em 0.29em #3415166e);
+}
+#heroInfo article {
+  position: absolute;
+  inset: 0;
+  animation: unfold 0.26s ease-out;
+}
+@keyframes unfold {
+  from {
+    opacity: 0.26;
+    transform: translateY(0.34em);
+  }
+}
+#heroInfo article > * {
+  position: absolute;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  margin: 0;
+}
+#heroInfo h1 {
+  top: 8.4%;
+  font: 400 3.54em/1 var(--display);
+  color: #fff6be;
+  white-space: nowrap;
+  letter-spacing: 0.01em;
+  -webkit-text-stroke: 0.104em #681709;
+  paint-order: stroke fill;
+  text-shadow:
+    0 0.073em #761609,
+    0 0.1em 0.06em #6413047d;
+}
+.eyebrow {
+  top: 26.6%;
+  font: 400 1.42em/1.1 var(--display);
+  text-transform: uppercase;
+  color: #823519;
+  display: flex;
+  align-items: center;
+  gap: 0.56em;
+  white-space: nowrap;
+}
+.eyebrow:before,
+.eyebrow:after {
+  content: '';
+  background: #ce7d28;
+  width: 0.41em;
+  aspect-ratio: 1;
+  transform: rotate(45deg);
+  border: 1px solid #87411d;
+  box-shadow: inset 2px 2px #ffca52;
+}
+.traits {
+  top: 34.6%;
+  display: flex;
+  gap: 0.58em;
+  align-items: center;
+  font: 400 1.06em var(--display);
+  color: #fff6db;
+}
+.traits span {
+  display: flex;
+  align-items: center;
+  gap: 0.39em;
+  background: #6e3b22;
+  text-shadow: 0 1px #3a1613;
+  border: 1px solid #431c10;
+  padding: 0.21em 0.82em;
+  border-radius: 2em;
+  box-shadow:
+    inset 0 2px #ffcf7d4d,
+    0 2px #fffae3;
+}
+.traits .icon {
+  color: #ffce53;
+  width: 1.08em;
+  height: 1.08em;
+  stroke-width: 2.3;
+}
+#heroInfo p {
+  top: 47.1%;
+  width: 69%;
+  text-wrap: balance;
+  font: 700 1em/1.42 Manrope;
+}
+#heroInfo .rule {
+  top: 59.25%;
+  color: #844923;
+  width: 70%;
+  font-size: 1.15em;
+}
+#heroInfo .skills {
+  top: 70.6%;
+  --s: calc(var(--card) * 0.131);
+  gap: calc(var(--s) * 0.3);
+}
+#heroInfo .ability {
+  transition:
+    filter 0.16s,
+    transform 0.16s;
+}
+#heroInfo .ability:is(:hover, :focus-visible) {
+  transform: translateY(-0.22em) scale(1.07);
+  filter: brightness(1.14);
+}
+#heroInfo .ability:last-child {
+  outline: 2px solid #ef960c;
+  box-shadow:
+    0 0 0 4px #562512,
+    0 3px 5px #41181099;
+}
+#heroInfo .ability kbd {
+  transform: none;
+  left: auto;
+  right: -0.35em;
+  bottom: -0.36em;
+  width: 1.5em;
+  height: 1.45em;
+  border-radius: 0.39em;
+  font-size: calc(var(--s) * 0.235);
+}
+#heroInfo .heroTrait {
+  top: 84.2%;
+  color: #773918;
+  white-space: nowrap;
+  font: 400 1.06em var(--display);
+  gap: 0.41em;
+  line-height: 1.2;
+}
+#heroInfo .heroTrait:hover {
+  color: #96381a;
+  text-decoration: underline;
+}
+#heroInfo .heroTrait .icon {
+  background: #f8ba35;
+  border: 0.1em solid #73391b;
+  border-radius: 50%;
+  padding: 0.21em;
+  width: 1.63em;
+  height: 1.63em;
+  color: #56270e;
+  stroke-width: 2.1;
+}
+footer {
+  bottom: 0;
+  height: 16.9%;
+  font-size: min(1.46vw, 2.55vh);
+  padding-top: 0.34em;
+  background: linear-gradient(#410e0930, #360b1261), var(--wood);
+  border-top: 0.18em solid #341714;
+  box-shadow:
+    0 -0.18em #ffda78,
+    0 -0.34em #853b18,
+    0 -0.48em #381913,
+    0 -0.6em 0.55em #22190847,
+    inset 0 0.14em #eb9547,
+    inset 0 1em 1.1em -0.67em #4e1f19;
+}
+footer:before,
+footer:after {
+  content: '';
+  position: absolute;
+  top: -0.65em;
+  bottom: -0.44em;
+  left: 0.58em;
+  width: 0.9em;
+  background:
+    radial-gradient(circle at 50% 12%, #fff890 2%, #b15a17 3%, #512412 4%, transparent 5%),
+    radial-gradient(circle at 50% 81%, #fff890 2%, #b15a17 3%, #512412 4%, transparent 5%),
+    linear-gradient(90deg, #9b4f15, #ffd864 21%, #e69a29 70%, #8f3914);
+  border: 2px solid #491c0f;
+  border-radius: 0.4em 0.4em 0 0;
+}
+footer:after {
+  right: 0.58em;
+  left: auto;
+}
+#choices,
+.actions {
+  display: flex;
+  align-items: center;
+}
+#choices {
+  gap: 1.12em;
+  margin-left: 0.8em;
+}
+.chooseTitle {
+  font: 400 1.3em/0.98 var(--display);
+  text-transform: uppercase;
+  text-align: center;
+  letter-spacing: 0.02em;
+  color: #ffdf78;
+  paint-order: stroke fill;
+  -webkit-text-stroke: 0.19em #411f13;
+  text-shadow: 0 0.12em #441912;
+  margin-right: 0.22em;
+}
+.portrait {
+  position: relative;
+  width: 4.48em;
+  height: 4.48em;
+  margin-bottom: 0.47em;
+  background: linear-gradient(155deg, #fff6ad, #ffab1b 40%, #9e4916 57%, #ffe27c);
+  border-radius: 0.84em;
+  border: 0.16em solid #321515;
+  box-shadow:
+    0 0.16em #301311,
+    0 0.25em 0.25em #20081182,
+    inset 0 0.08em #fff9a3;
+  padding: 0.2em;
+}
+.portrait img {
+  width: 100%;
+  height: 100%;
+  border-radius: 0.54em;
+  border: 0.1em solid #481c18;
+  object-fit: cover;
+}
+.portrait b {
+  position: absolute;
+  bottom: -0.76em;
+  color: white;
+  font: 400 0.9em var(--display);
+  paint-order: stroke fill;
+  -webkit-text-stroke: 0.225em #3a1711;
+  text-shadow: 0 0.11em #281013;
+}
+.portrait span {
+  display: none;
+}
+.portrait:hover {
+  filter: brightness(1.12);
+}
+.portrait[aria-pressed='true'] {
+  background: linear-gradient(#fffbbd, #ffbc14);
+  box-shadow:
+    0 0 0 0.11em #fffda9,
+    0 0 1em 0.08em #ffbc24,
+    0 0.18em #49160e;
+}
+.portrait[aria-pressed='true'] b {
+  color: #ffe46b;
+}
+.portrait[aria-pressed='true'] span {
+  display: grid;
+  place-items: center;
+  background: linear-gradient(#acfa32, #29a216);
+  width: 1.5em;
+  height: 1.5em;
+  position: absolute;
+  top: -0.55em;
+  right: -0.57em;
+  border-radius: 50%;
+  border: 0.115em solid #441e0e;
+  box-shadow:
+    0 0.065em #211912,
+    inset 0 0.08em #faffcf;
+}
+.portrait span .icon {
+  width: 0.99em;
+  height: 0.99em;
+  filter: drop-shadow(0 1px #204500);
+}
+.portrait span .icon path {
+  stroke-width: 4;
+}
+.actions {
+  gap: 1.5em;
+  margin-right: 1em;
+}
+.actions button {
+  font-size: 1.28em;
+  min-height: 2.71em;
+  min-width: 9.2em;
+  padding: 0.25em 0.8em;
+  gap: 0.41em;
+  letter-spacing: 0.012em;
+}
+.actionArt {
+  width: 1.66em;
+  height: 1.66em;
+  filter: drop-shadow(0 2px 0 #2d0e1478);
+}
+@media (max-aspect-ratio: 7/5) {
+  #heroInfo {
+    --card: 41vw;
+    height: 51vw;
+    left: 1.1%;
+  }
+  .chooseTitle {
+    display: none;
+  }
+  footer {
+    font-size: 1.57vw;
+    height: 15.8%;
+  }
+  #choices {
+    gap: 1.23em;
+  }
+  .portrait {
+    width: 4.96em;
+    height: 4.96em;
+  }
+  #rotate {
+    left: 43%;
+    width: 55%;
+  }
+  .actions {
+    gap: 1em;
+  }
+  .actions button {
+    min-width: 8.6em;
+    padding: 0.24em 0.46em;
+    font-size: 1.3em;
+  }
+  header {
+    height: 13.5%;
+  }
+  .brand {
+    font-size: 5vw;
+  }
+  nav {
+    font-size: 1.93vw;
+  }
+}
+@media (max-aspect-ratio: 89/100) {
+  #app {
+    background-size: auto 84%;
+    background-position: 58.3% 0;
+    background-color: #5b341a;
+  }
+  header {
+    height: 10%;
+    padding: 0 4vw;
+  }
+  .brand {
+    font-size: min(7.4vw, 4vh);
+  }
+  nav {
+    font-size: min(3.65vw, 2.15vh);
+    gap: 0.82em;
+  }
+  nav .plain:first-child {
+    width: 2.24em;
+    padding: 0;
+    border-radius: 50%;
+  }
+  nav span {
+    display: none;
+  }
+  #heroInfo {
+    top: 0;
+    left: 0;
+    transform: none;
+    width: 100%;
+    height: 100%;
+    font-size: min(3.7vw, 2vh);
+    background: none;
+    filter: none;
+  }
+  #heroInfo h1 {
+    top: 14.1%;
+    font-size: min(10vw, 5.4vh);
+    background: linear-gradient(#f6492d, #b71311);
+    border: 0.05em solid #6e2417;
+    padding: 0.06em 0.62em 0.12em;
+    border-radius: 0.25em;
+    box-shadow:
+      inset 0 0.05em #ffb443,
+      0 0.09em #ffbf44,
+      0 0.16em #5e1b09,
+      0 0.22em 0.22em #45180b80;
+  }
+  .eyebrow {
+    top: 20%;
+    font-size: 1.15em;
+    color: #ffefb1;
+    -webkit-text-stroke: 0.23em #53260a;
+    paint-order: stroke fill;
+    text-shadow: 0 0.1em #53260a;
+  }
+  .eyebrow:before,
+  .eyebrow:after {
+    background: #ffc138;
+  }
+  .traits,
+  #heroInfo p,
+  #heroInfo .rule {
+    display: none;
+  }
+  #heroInfo .skills {
+    top: 68.7%;
+    --s: min(13.6vw, 7vh);
+    gap: calc(var(--s) * 0.33);
+  }
+  #heroInfo .heroTrait {
+    top: 75.1%;
+    color: #fff3bf;
+    font-size: 1em;
+    text-shadow: 0 1px #301619;
+    background: #3a150eda;
+    border-radius: 2em;
+    padding: 0.17em 0.85em;
+  }
+  #heroInfo .heroTrait:hover {
+    color: white;
+  }
+  #shadow {
+    left: 50%;
+    top: 58%;
+    width: 49vw;
+  }
+  .rotateHint {
+    font-size: 1.4vh;
+    top: 61.9%;
+    left: 50%;
+  }
+  #rotate {
+    height: 43%;
+    width: 100%;
+    left: 0;
+    top: 21.2%;
+  }
+  #shade {
+    background: linear-gradient(transparent 52%, #3817070a 58%, #260f12ce 81%);
+  }
+  footer {
+    height: 20.5%;
+    padding: 1vh 4vw 1.7vh;
+    flex-direction: column;
+    gap: 2.22vh;
+    justify-content: center;
+    font-size: min(3.03vw, 1.67vh);
+  }
+  footer:after,
+  footer:before {
+    display: none;
+  }
+  #choices {
+    margin: 0;
+    gap: min(4.6vw, 2.3vh);
+  }
+  .portrait {
+    width: min(13.5vw, 6.74vh);
+    height: min(13.5vw, 6.74vh);
+  }
+  .portrait b {
+    font-size: 1em;
+  }
+  .actions {
+    width: min(100%, 54vh);
+    gap: 4vw;
+    margin: 0;
+  }
+  .actions button {
+    font-size: 1.27em;
+    min-height: 3.26em;
+    min-width: 0;
+    flex: 1;
+    gap: 0.3em;
+  }
+}
+/* In short landscape windows prioritize touch targets over biography text. */
+@media (min-aspect-ratio: 89/100) and (max-height: 545px) {
+  #heroInfo {
+    --card: min(43vw, 73vh);
+    height: 66vh;
+    left: 1.45%;
+  }
+  #heroInfo p {
+    display: none;
+  }
+  #heroInfo .traits {
+    top: 37%;
+    font-size: 1.19em;
+  }
+  #heroInfo .rule {
+    top: 49%;
+    font-size: 1.22em;
+  }
+  #heroInfo .skills {
+    top: 64%;
+    --s: calc(var(--card) * 0.155);
+    gap: calc(var(--s) * 0.25);
+  }
+  #heroInfo .heroTrait {
+    top: 81%;
+    font-size: 1.19em;
+  }
+  .actions button {
+    font-size: min(1.53em, 1.78vw);
+  }
+  nav {
+    font-size: min(2.18vw, 3.62vh);
+  }
+}

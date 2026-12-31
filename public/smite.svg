@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80">
+  <defs>
+    <radialGradient id="sky" cx=".42" cy=".35" r=".76">
+      <stop stop-color="#fff476"/><stop offset=".39" stop-color="#ff8620"/><stop offset=".78" stop-color="#9e2131"/><stop offset="1" stop-color="#450c28"/>
+    </radialGradient>
+    <linearGradient id="bolt" x2=".5" y2="1"><stop stop-color="#fff"/><stop offset=".6" stop-color="#fff69a"/><stop offset="1" stop-color="#ffaf28"/></linearGradient>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h80v80H0z"/>
+  <path fill="#fd5e18" d="M0 16l27 25L15 10l16 21L40 0l4 28L77 3 55 34l25-10v56H0z"/>
+  <path fill="#ffe262" d="M1 33l32 12-9-26 15 15L60 3 47 39l32-15-22 23 23 1v18H0V47l22-2z"/>
+  <path fill="#8f211e" d="M0 38l24 13 34-3 22-17v49H0z"/>
+  <path fill="#451127" d="M0 43l15 7 5 8 12-7 25-1 15-9 8 2v37H0z"/>
+  <path fill="url(#bolt)" stroke="#88211a" stroke-linejoin="round" stroke-width="3" d="M43 1h20L44 24l14-2-33 30 9-19H20z"/>
+  <path fill="#fff" d="M45 3h10L35 27l14-2-18 19 7-14H25zM9 6l2 8 6 2-6 1-2 9-2-9-6-1 6-2zM63 25l2 7 7 2-7 2-2 6-2-6-6-2 6-2z"/>
+</svg>

@@ -1,11 +1,16 @@
-// One world unit = 100 integer simulation units. World +z points south.
+// One world unit = 100 integer simulation units = 100 League of Legends units.
+// Exact Summoner's Rift playable footprint (~14,800 x 14,800 LoL units; Riot 0..14,800 shifted by -7,400).
+// World +z points south. Team 0 (Azure/Blue) starts bottom-left (-6920, 6920),
+// Team 1 (Ember/Red) starts top-right (6920, -6920). Mirror symmetry across the river: (x, z) <-> (z, x).
 export const mapName = 'Pridefall Kingdom';
 export interface Point {
   x: number;
   z: number;
 }
-export const pt = (x: number, z: number): Point => ({ x, z });
-export const LIMIT = 4640;
+export const pt = (x: number, z: number): Point => ({ x: x || 0, z: z || 0 });
+export const MAP_SPAN = 15200; // Full minimap / arena span in LoL units (-7600 .. +7600)
+export const MAP_HALF = MAP_SPAN / 2;
+export const LIMIT = 7160; // Playable bounds inside outer cliff walls (~14,320 x 14,320)
 export const clamp = (n: number, max: number, min = -max) => Math.max(min, Math.min(max, n));
 export const dist2 = (a: Point, b: Point) => (a.x - b.x) ** 2 + (a.z - b.z) ** 2;
 export const length = (x: number, z: number) => Math.floor(Math.sqrt(x * x + z * z));
@@ -13,44 +18,64 @@ export const near = (a: Point, b: Point, r: number) => dist2(a, b) <= r * r;
 export function towards(a: Point, b: Point, d: number, extend = false) {
   const x = b.x - a.x,
     z = b.z - a.z,
-    l = length(x, z);
+    // Round only the result. A floored diagonal of (1, 1) would otherwise
+    // overshoot an extended skill or a click near a grove centre by 41%.
+    l = Math.sqrt(x * x + z * z);
   if (l === 0 || (!extend && l <= d)) return pt(b.x, b.z);
   return pt(a.x + Math.round((x * d) / l), a.z + Math.round((z * d) / l));
 }
-export const bases = [pt(-3900, 3900), pt(3900, -3900)];
+
+// Exact Summoner's Rift base landmarks (Fountain-to-Fountain diagonal ~19,572 LoL units)
+export const fountains = [pt(-6920, 6920), pt(6920, -6920)];
+export const bases = [pt(-5860, 5860), pt(5860, -5860)];
+export const nexusTurrets: [Point, Point][] = [
+  [pt(-5580, 5120), pt(-5120, 5580)],
+  [pt(5120, -5580), pt(5580, -5120)],
+];
+
+// 11 waypoints per lane (0..10) mirrored bottom-left to top-right at exact Summoner's Rift distances:
+// 0: Nexus, 1: Inhibitor, 2: Inhib Turret (T3), 3: Inner Turret (T2), 4: Outer Turret (T1),
+// 5: Lane midpoint / corner, 6..9: Enemy T1..Inhib, 10: Enemy Nexus.
+// Mid Nexus-to-center = 8,287 units (~25.5s minion walk at 325 MS); side lane = ~11,700 units (~36s).
 const top = [
   bases[0],
-  pt(-3900, 2180),
-  pt(-3900, -900),
-  pt(-3900, -3100),
-  pt(-3640, -3640),
-  pt(-3100, -3900),
-  pt(-900, -3900),
-  pt(2180, -3900),
+  pt(-6200, 3900),
+  pt(-6200, 3120),
+  pt(-6200, 700),
+  pt(-6200, -3040),
+  pt(-5860, -5860),
+  pt(-3040, -6200),
+  pt(700, -6200),
+  pt(3120, -6200),
+  pt(3900, -6200),
   bases[1],
 ];
-// Mirrored lanes are swept bottom-left to top-right. Index 1 is the inner tower,
-// index 2 the outer. The far team's indices are counted from the other end.
-export const lanes = [
-  top,
-  [-3900, -2660, -1230, -650, 0, 650, 1230, 2660, 3900].map((x) => pt(x, -x)),
-  top.map((p) => pt(-p.z, -p.x)),
-];
-export const laneNames = ['Top', 'Mid', 'Bottom'];
-export const routePoint = (team: number, lane: number, i: number) => lanes[lane][team ? 8 - i : i];
+const mid = [-5860, -4200, -3720, -2470, -1360, 0, 1360, 2470, 3720, 4200, 5860].map((x) =>
+  pt(x, -x),
+);
+export const lanes = [top, mid, top.map((p) => pt(-p.z, -p.x))];
+export const LANE_LAST = 10;
+export const laneNames = ['Top', 'Mid', 'Bottom', 'Jungle'];
+export const routePoint = (team: number, lane: number, i: number) => {
+  const l = lane >= 0 && lane < 3 ? lane : 1;
+  return lanes[l][team ? LANE_LAST - i : i];
+};
+
+// Jungle forest islands scaled to full Summoner's Rift proportions, clear of all lanes, bases & river.
 export const groves = [
-  [-2860, 680, 456],
-  [-2560, -740, 580],
-  [-2880, -1900, 355],
-  [-1120, -2790, 449],
-  [-350, -1850, 405],
-  [-1360, -590, 312],
-  [-2420, -2860, 390],
-  [-2700, 1540, 265],
+  [-4520, 1080, 720],
+  [-4050, -1170, 915],
+  [-4550, -3000, 560],
+  [-1770, -4410, 710],
+  [-550, -2920, 640],
+  [-2150, -930, 495],
+  [-3560, -4680, 560],
+  [-4260, 2430, 420],
 ].flatMap(([x, z, r]) => [
   { x, z, r },
   { x: -x, z: -z, r },
 ]);
+
 export function clearTrees(p: Point) {
   for (const g of groves) {
     if (!near(p, g, g.r)) continue;
@@ -74,6 +99,7 @@ export function segmentHits(a: Point, b: Point, p: Point, r: number) {
   if (proj >= len) return near(b, p, r);
   return (ax * z - az * x) ** 2 <= r * r * len;
 }
+
 function blocked(a: Point, b: Point) {
   return groves.some((g) => segmentHits(a, b, g, g.r));
 }
@@ -90,14 +116,16 @@ const nodes = groves
       [-0.707, -0.707],
       [0, -1],
       [0.707, -0.707],
-    ].map(([x, z]) => pt(g.x + Math.round(x * (g.r + 65)), g.z + Math.round(z * (g.r + 65)))),
+    ].map(([x, z]) => pt(g.x + Math.round(x * (g.r + 80)), g.z + Math.round(z * (g.r + 80)))),
   )
   .filter((p) => !groves.some((g) => near(p, g, g.r)));
+
 const links = nodes.map((p) =>
   nodes.flatMap((q, i) =>
     q === p || blocked(p, q) ? [] : [{ i, d: length(p.x - q.x, p.z - q.z) }],
   ),
 );
+
 export function findPath(a: Point, destination: Point): Point[] {
   const b = clearTrees(pt(destination.x, destination.z));
   if (!blocked(a, b)) return [b];

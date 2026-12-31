@@ -1,32 +1,11 @@
 import * as T from 'three';
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
-import { heroIds, heroes, type HeroId } from '../game/heroes';
+import { heroIds, type HeroId } from '../game/heroes';
+import type { Unit } from '../game/units';
 import { heroArt } from './heroArt';
 
 const assets = new Map<HeroId, GLTF>();
-const enemyCloth = new Map<T.Material, T.Material>();
-// Shift saturated green and blue cloth into the opponent palette. Preserve
-// skin, gold, leather, weapons and the original materials used by the gallery.
-function rivalMaterial(base: T.MeshStandardMaterial) {
-  if (!enemyCloth.has(base)) {
-    const variant = base.clone();
-    variant.onBeforeCompile = (shader) => {
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <map_fragment>',
-        `
-       #include <map_fragment>
-       vec3 rgb = diffuseColor.rgb;
-       float cloth = max(rgb.b, rgb.g);
-       float coverage = smoothstep(0.08, 0.36, (cloth-rgb.r)/(cloth+0.01));
-       diffuseColor.rgb = mix(rgb, vec3(cloth*1.46, rgb.r*0.52, 0.17*cloth), coverage);
-     `,
-      );
-    };
-    enemyCloth.set(base, variant);
-  }
-  return enemyCloth.get(base)!;
-}
 export async function loadHeroes(progress: (loaded: number, total: number) => void) {
   const loader = new GLTFLoader();
   await Promise.all(
@@ -53,15 +32,39 @@ export class Actor {
   mixer: T.AnimationMixer;
   actions: Record<string, T.AnimationAction> = {};
   current?: T.AnimationAction;
-  constructor(id: HeroId, enemy = false) {
+  private materials = new Map<T.MeshStandardMaterial, T.MeshStandardMaterial>();
+  private light = { value: new T.Vector4() };
+  constructor(id: HeroId, battle = false) {
     const g = assets.get(id)!;
     const body = clone(g.scene);
-    if (enemy)
-      body.traverse((o) => {
-        if (o instanceof T.Mesh && o.material.name.endsWith('_LowPoly'))
-          o.material = rivalMaterial(o.material);
-      });
     this.root.add(body);
+    // Skeleton clones normally share materials with the gallery and both
+    // teams. Give battle actors independent lighting, keeping textures shared.
+    if (battle)
+      body.traverse((part) => {
+        if (!(part instanceof T.Mesh)) return;
+        part.castShadow = part.receiveShadow = true;
+        const source = part.material as T.MeshStandardMaterial;
+        let material = this.materials.get(source);
+        if (!material) {
+          material = source.clone();
+          material.onBeforeCompile = (shader) => {
+            shader.uniforms.contactLight = this.light;
+            shader.fragmentShader =
+              'uniform vec4 contactLight;\n' +
+              shader.fragmentShader.replace(
+                '#include <opaque_fragment>',
+                `
+              float edge=pow(1.0-saturate(normal.z),2.0);
+              outgoingLight = outgoingLight*contactLight.w + contactLight.rgb*(.24+.86*edge);
+              #include <opaque_fragment>`,
+              );
+          };
+          this.materials.set(source, material);
+        }
+        part.material = material;
+      });
+    this.light.value.w = 1;
     this.mixer = new T.AnimationMixer(body);
     for (const clip of g.animations) {
       this.actions[clip.name] = this.mixer.clipAction(clip);
@@ -80,69 +83,59 @@ export class Actor {
     if (this.current && a !== this.current) a.fadeIn(0.12);
     this.current = a;
   }
+  // Sample the supplied clip at the simulation's release pose. Slow renders
+  // and attack-speed changes must never move a weapon strike past its hit.
+  strike(phase: number, restart: boolean) {
+    this.play('attack', 1, restart);
+    const action = this.actions.attack;
+    if (!action) return;
+    action.paused = true;
+    action.time = phase * action.getClip().duration;
+  }
+  illuminate(u: Unit, now: number, reducedMotion: boolean) {
+    const v = this.light.value;
+    if (u.stasis) v.set(2.1, 1.14, 0.16, 0.52);
+    else if (u.invis) v.set(0.44, 0.12, 0.92, 0.41);
+    else if (u.recall) v.set(0.06, 0.61, 0.85, 1);
+    else if (u.frost || u.root) v.set(0.05, 0.33, 0.68, 0.94);
+    else if (u.qEmpower) v.set(0.68, 0.36, 0.09, 1);
+    else if (u.passiveReady) v.set(0.83, 0.13, 0.05, 1);
+    else if (u.qActive) v.set(0.1, 0.56, 0.84, 1);
+    else v.set(0, 0, 0, 1);
+    if (reducedMotion) return;
+    const flash = Math.max(0, 1 - (now - u.lastHit) / 3.5) ** 2;
+    v.x += 1.35 * flash;
+    v.y += 0.81 * flash;
+    v.z += 0.52 * flash;
+  }
   dispose() {
+    this.materials.forEach((material) => material.dispose());
+    this.materials.clear();
     this.mixer.stopAllAction();
     this.root.traverse((o) => {
       if (o instanceof T.SkinnedMesh) o.skeleton.dispose();
     });
   }
 }
-export function lights(scene: T.Scene, arena = false) {
-  scene.add(new T.HemisphereLight(0xe7f7ff, 0xffddbb, arena ? 1.65 : 1.48));
+export function lights(scene: T.Scene, sun?: T.DirectionalLight) {
+  if (sun) {
+    scene.add(sun, sun.target);
+    scene.add(new T.HemisphereLight(0xe0f5ff, 0xdfc0aa, 1.7));
+    const fill = new T.DirectionalLight(0xc4eaff, 1.2);
+    fill.position.set(-3, 2, 5);
+    const bounce = new T.DirectionalLight(0xffedd5, 0.87);
+    bounce.position.set(3, 1, 4);
+    scene.add(fill, bounce);
+    return;
+  }
+  scene.add(new T.HemisphereLight(0xe7f7ff, 0xffddbb, 1.48));
   for (const [color, power, x, y, z] of [
-    [0xffedcc, arena ? 2.1 : 2.25, 4, 6, 4],
-    [0xaee8ff, arena ? 0.5 : 1.4, -4, 2, 2],
-    [0xfff0c5, arena ? 1.2 : 4.1, 2, 3, -4],
+    [0xffedcc, 2.25, 4, 6, 4],
+    [0xaee8ff, 1.4, -4, 2, 2],
+    [0xfff0c5, 4.1, 2, 3, -4],
   ]) {
-    const sun = new T.DirectionalLight(color, power);
-    sun.position.set(x, y, z);
-    scene.add(sun);
-  }
-}
-export class Gallery {
-  scene = new T.Scene();
-  camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.01, 25);
-  actors = {} as Record<HeroId, Actor>;
-  selected: HeroId = heroIds[0];
-  rotation = 0;
-  private age = 0;
-  constructor(private renderer: T.WebGLRenderer) {
-    lights(this.scene);
-    for (const id of heroIds) {
-      const actor = (this.actors[id] = new Actor(id));
-      this.scene.add(actor.root);
-      // Give Efrigid's orbiting crystals some clearance at the top of the gallery.
-      if (id === 'efrigid') actor.root.scale.setScalar(0.93);
-      actor.mixer.update(0.6);
-      actor.root.visible = false;
-    }
-    this.select(heroIds[0]);
-  }
-  select(id: HeroId) {
-    this.actors[this.selected].root.visible = false;
-    this.selected = id;
-    this.rotation = heroes[id].kit === 'archer' ? -0.24 : -0.34;
-    this.actors[id].root.visible = true;
-    this.age = 0;
-  }
-  draw(dt: number) {
-    const a = this.actors[this.selected];
-    this.age += dt;
-    a.mixer.update(dt);
-    const ratio = innerWidth / innerHeight;
-    const mobile = ratio < 0.89;
-    const height = mobile ? 4.68 : 2.98;
-    const x = mobile ? 0.636 : 0.608,
-      y = mobile ? 0.585 : 0.748;
-    const cam = this.camera;
-    cam.left = -height * ratio * x;
-    cam.right = height * ratio * (1 - x);
-    cam.top = height * y;
-    cam.bottom = -height * (1 - y);
-    cam.position.set(0, 0.72, 7);
-    cam.lookAt(0, 0, 0);
-    cam.updateProjectionMatrix();
-    a.root.rotation.y = this.rotation + Math.exp(-this.age * 7) * 0.48;
-    this.renderer.render(this.scene, cam);
+    const key = new T.DirectionalLight(color, power);
+    key.position.set(x, y, z);
+    scene.add(key);
   }
 }

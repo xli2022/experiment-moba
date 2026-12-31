@@ -9,11 +9,13 @@
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "test:balance": "node scripts/check-balance.mjs",
     "test:browser": "npm run build && node scripts/check-browser.mjs",
     "format": "prettier --write \"src/**/*.{css,ts}\" \"tests/**/*.ts\" \"scripts/*.mjs\" index.html vite.config.ts tsconfig.json"
   },
   "dependencies": {
-    "@fontsource/cinzel": "^5.2.0",
+    "@fontsource/lilita-one": "^5.3.1",
+    "@fontsource/luckiest-guy": "^5.3.1",
     "@fontsource/manrope": "^5.2.0",
     "three": "0.185.1",
     "trystero": "0.25.3"
