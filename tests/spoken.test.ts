@@ -3,6 +3,7 @@ import { HZ } from '../src/game/commands';
 import { Game } from '../src/game/game';
 import { heroes } from '../src/game/heroes';
 import { commentary, type Cue } from '../src/ui/commentaryBank';
+import { handoff } from '../src/ui/dialogue';
 import { live } from '../src/ui/liveBank';
 import { Narrator, type Call } from '../src/ui/narration';
 import { LiveCalls, secondsFor, isAnalyst } from '../src/ui/spoken';
@@ -187,6 +188,36 @@ it('lets the two voices ask about named opponents, then read the head-to-head', 
   expect(isAnalyst(reply)).not.toBe(isAnalyst(question));
   g.tick += 500 * HZ;
   expect(say('Head to head', 'duelOrder', [], 0, { report }).text).not.toBe(question.text);
+});
+
+it('hands a spoken gold update to the host for a question and back to the analyst', () => {
+  const { g, say } = setup();
+  const mic = new LiveCalls();
+  const update = say('Gold lead', 'moneyBlue', [], 7543, { detail: 'Blue +7,543 gold' });
+  expect(isAnalyst(update)).toBe(true);
+  const played = new Map<Cue, number>([['convert', 0]]);
+  g.tick = Math.ceil((secondsFor(update) + 0.3) * HZ);
+  const question = mic.present(handoff(g, update, played)!, g, [], 7683);
+  expect(question.text).toBe(commentary.goldAsk[2]);
+  expect(question.detail).not.toContain('7,543');
+  expect(isAnalyst(question)).toBe(false);
+  g.tick += 3 * HZ;
+  expect(handoff(g, question, played)?.cue).toBe('buyEdge');
+});
+
+it('asks how to spend a named player’s gold only while they still have it', () => {
+  const { g, h, say } = setup();
+  h.gold = 1640;
+  const update = say('Unspent gold', 'banking');
+  expect(update.text).toBe('Blue’s Fee has 1,640 gold to spend.');
+  g.tick = Math.ceil((secondsFor(update) + 0.3) * HZ);
+  const ask = handoff(g, update, new Map())!;
+  expect(ask?.cue).toBe('shopAsk');
+  expect(isAnalyst(ask)).toBe(false);
+  g.tick += 3 * HZ;
+  expect(handoff(g, ask, new Map())?.cue).toBe('buyNow');
+  h.gold = 10;
+  expect(handoff(g, ask, new Map())).toBeUndefined();
 });
 
 it('keeps the winning team and the kill leader distinct and finishes on the win', () => {

@@ -133,12 +133,16 @@ export class Observer {
     void this.clips.play(forPlayback(call), () => this.synthesize(call));
   }
 
+  private voiceUnavailable() {
+    // A missing clip should not silence other banks, including ones still decoding.
+    if (this.clips.hasRecordings) return;
+    if (!this.canSynthesize) this.supported = false;
+    else this.failed = true;
+    this.soundChanged();
+  }
+
   private synthesize(call: Call) {
-    if (!this.canSynthesize) {
-      this.supported = false;
-      this.soundChanged();
-      return;
-    }
+    if (!this.canSynthesize) return this.voiceUnavailable();
     try {
       const synth = window.speechSynthesis;
       const line = new SpeechSynthesisUtterance(call.text);
@@ -162,14 +166,12 @@ export class Observer {
         if (this.active !== line) return;
         this.active = undefined;
         if (event.error === 'canceled' || event.error === 'interrupted') return;
-        this.failed = true;
-        this.soundChanged();
+        this.voiceUnavailable();
       };
       synth.speak(line);
     } catch {
       this.active = undefined;
-      this.failed = true;
-      this.soundChanged();
+      this.voiceUnavailable();
     }
   }
 }

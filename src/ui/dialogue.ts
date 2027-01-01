@@ -2,7 +2,7 @@ import { HZ } from '../game/commands';
 import type { Game, Unit } from '../game/game';
 import { near, teamNames } from '../game/map';
 import { commentary, recording, type Cue } from './commentaryBank';
-import { byTeam, health, matchup, location, reuseTicks } from './coverage';
+import { byTeam, health, matchup, location, reuseTicks, who } from './coverage';
 import { isAnalyst } from './spoken';
 import type { Call } from './narration';
 
@@ -193,11 +193,16 @@ export function handoff(g: Game, current: Call, played: History): Call | undefin
     const take = answer(takes);
     return take && call(take, analyst(take) ? 'Analysis' : 'On the map');
   };
+  // Ask about a purchase after the amount is spoken. Keep the question
+  // separate so the live stat reader doesn't replace it with another number.
+  if (title === 'Unspent gold' || cue === 'shopAsk') {
+    const buyer = g.heroes.find((h) => h === focus && h.alive && h.gold >= 1100);
+    if (!buyer) return;
+    if (cue === 'shopAsk') return follow(['buyNow', 'moneyHeld']);
+    if (current.speech && answer(['shopAsk']) && (fresh('buyNow') || fresh('moneyHeld')))
+      return call('shopAsk', 'On the map', who(buyer));
+  }
   switch (cue) {
-    case 'shopAsk':
-      if (g.heroes.some((h) => h === focus && h.alive && h.gold >= 1100))
-        return follow(['buyNow', 'moneyHeld']);
-      return;
     case 'goldAsk':
       return follow(['buyEdge', 'itemSpike']);
     case 'closeAsk':
@@ -228,7 +233,7 @@ export function handoff(g: Game, current: Call, played: History): Call | undefin
     case 'oddBlue':
     case 'oddRed':
       if (fresh('goldAsk') && (fresh('buyEdge') || fresh('itemSpike')) && played.has('convert'))
-        return call('goldAsk', 'Gold lead');
+        return call('goldAsk', 'On the map', '');
       return follow(['convert', 'catchup']);
     case 'closeGame':
     case 'stillEven':

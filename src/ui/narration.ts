@@ -49,6 +49,9 @@ export interface Call {
   speech?: Speech;
 }
 
+const warningHealth = 0.22;
+const warningDetail = (h: Unit) => `${who(h)} · ${h.hp} HP${location(h)}`;
+
 const routine = 0,
   fight = 1,
   danger = 2,
@@ -281,10 +284,11 @@ export class Narrator {
     this.firstHits = false;
     this.pacing.record('hit', u, v, v, damage);
     const hp = health(v);
-    if (hp < 0.22) {
+    if (hp < warningHealth) {
       const named = heroCalls[v.hero][0];
       const cues: Cue[] = [];
-      if (u.alive && health(u) < 0.22 && near(u, v, 1100)) cues.push('bothLow', 'both', 'lowPair');
+      if (u.alive && health(u) < warningHealth && near(u, v, 1100))
+        cues.push('bothLow', 'both', 'lowPair');
       if (hp < 0.1) cues.push('critical');
       if (hp < 0.06) cues.push('criticalAgain', 'noHealth');
       if (hp < 0.14 && this.pacing.level(v) >= 2) cues.push('turnLow');
@@ -301,7 +305,7 @@ export class Narrator {
         'dangerAsk',
         'half',
       );
-      this.offer('In danger', cues, `${who(v)} · ${v.hp} HP${location(v)}`, v, danger, 5, v.team);
+      this.offer('In danger', cues, warningDetail(v), v, danger, 5, v.team);
       return;
     }
     if (!near(u, v, 1200)) return;
@@ -665,6 +669,12 @@ export class Narrator {
               ? 0.8
               : 1.15;
       if (g.tick - tick > ttl * HZ) this.pending = undefined;
+      else if (this.pending.title === 'In danger') {
+        // Healing, shields or another hit can change the situation during a handoff.
+        const hero = this.pending.focus as Unit;
+        if (!hero.alive || hero.stasis || health(hero) >= warningHealth) this.pending = undefined;
+        else this.pending.detail = warningDetail(hero);
+      }
     }
     if (g.winner !== -1) {
       this.stories.update();

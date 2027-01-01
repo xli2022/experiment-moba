@@ -480,7 +480,6 @@ export function coverage(
     }
     if (h.gold >= 1100)
       consider(33, 'Unspent gold', h, `${who(h)} · ${h.gold} gold`, [
-        'shopAsk',
         'banking',
         'moneyHeld',
         'itemSpike',

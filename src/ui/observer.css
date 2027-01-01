@@ -121,16 +121,29 @@
   }
 }
 @media (max-aspect-ratio: 1/1) {
-  #commentary {
+  /* Keep the map steady for short calls and move it up for longer captions. */
+  #arena.observing {
+    display: grid;
+    grid-template-rows: 1fr minmax(max(33vw, 122px), max-content);
+    gap: 16px;
+    padding: 0 4vw max(2vh, 14px);
+  }
+  #arena.observing #commentary {
+    position: relative;
+    inset: auto;
+    transform: none;
+    grid-row: 2;
+    align-self: end;
     width: 92vw;
-    bottom: max(2vh, 14px);
     padding: 0.78em 1em;
     font-size: clamp(12px, 3.35vw, 18px);
     gap: 1em;
   }
   #arena.observing #mini {
-    bottom: max(2vh + 33vw, 155px);
-    right: 4vw;
+    position: relative;
+    inset: auto;
+    grid-row: 1;
+    place-self: end;
   }
   #arena.observing #camera {
     left: 2.5vw;

@@ -201,6 +201,19 @@ async function observation(page) {
   assert(
     map && panel && map.y + map.height <= panel.y && panel.x >= 0 && panel.x + panel.width <= 390,
   );
+  const gap = await page.evaluate(() => {
+    document.querySelector('.callHeading strong').textContent = 'First blood revisited';
+    document.querySelector('.callHeading small').textContent = 'Captions only';
+    document.querySelector('#caption').textContent =
+      'Blue’s Masamune, 12 kills, 4 deaths, 15 assists. Remember the start? More deaths than kills. Now it’s the other way around.';
+    document.querySelector('#callDetail').textContent =
+      'Blue’s Masamune · 12/4/15 K/D/A · first blood at 02:05';
+    return (
+      document.querySelector('#commentary').getBoundingClientRect().top -
+      document.querySelector('#mini').getBoundingClientRect().bottom
+    );
+  });
+  assert(gap > 0, 'Long commentary overlaps the minimap');
   await page.keyboard.press('Escape');
   const paused = await page.textContent('#time');
   await page.waitForTimeout(1150);
@@ -210,6 +223,22 @@ async function observation(page) {
   await page.keyboard.press('Escape');
   await page.click('[data-do=leave]');
   await page.click('[data-do=exit]');
+
+  // With no browser voice, a missing analyst bank must not mute the host.
+  const missingAnalyst = '**/commentary-analyst*.mp3';
+  await page.route(missingAnalyst, (route) => route.abort());
+  await page.evaluate(() => {
+    window.lines = [];
+    Object.defineProperty(window, 'speechSynthesis', { configurable: true, value: undefined });
+  });
+  await page.click('[data-do=observe]');
+  await page.waitForFunction(() => window.lines.filter(Boolean).length >= 2);
+  assert(await page.locator('[data-do=narration]').isEnabled());
+  assert.equal((await lines()).at(-1), await page.textContent('#caption'));
+  await page.keyboard.press('Escape');
+  await page.click('[data-do=leave]');
+  await page.click('[data-do=exit]');
+  await page.unroute(missingAnalyst);
 
   await page.evaluate(() => {
     window.restoreAudio();
@@ -222,6 +251,25 @@ async function observation(page) {
         cancel: () => window.lines.push(null),
       },
     });
+  });
+  await page.evaluate(() => {
+    const decoder = window.OfflineAudioContext;
+    window.restoreDecoder = () => (window.OfflineAudioContext = decoder);
+    window.OfflineAudioContext = class {
+      constructor() {
+        throw new DOMException('Sample rate unavailable', 'NotSupportedError');
+      }
+    };
+  });
+  await page.click('[data-do=observe]');
+  await page.waitForFunction(() => window.lines.length > 0);
+  assert.deepEqual(await lines(), [opening]);
+  await page.keyboard.press('Escape');
+  await page.click('[data-do=leave]');
+  await page.click('[data-do=exit]');
+  await page.evaluate(() => {
+    window.restoreDecoder();
+    window.lines = [];
   });
   const missing = '**/commentary*.mp3';
   await page.route(missing, (route) => route.abort());

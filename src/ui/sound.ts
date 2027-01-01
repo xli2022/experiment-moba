@@ -26,6 +26,10 @@ class Bank {
   private pending?: (buffer: AudioBuffer) => void;
   constructor(private url: string) {}
 
+  get loadingOrReady() {
+    return !!this.loading || !!this.buffer;
+  }
+
   async load(ctx: BaseAudioContext) {
     if (this.loading || this.buffer) return;
     this.loading = new AbortController();
@@ -218,6 +222,10 @@ export class CommentaryAudio {
   private outgoing?: Playback;
   private request = 0;
 
+  get hasRecordings() {
+    return Object.values(this.banks).some((bank) => bank.loadingOrReady);
+  }
+
   private render(ctx: AudioContext, call: RecordedCall) {
     const { parts, duration } = call.speech;
     const first = parts[0];
@@ -266,7 +274,13 @@ export class CommentaryAudio {
     // Decode the mono speech banks at 16 kHz to limit memory use.
     // Begin with the opening take while the other voices load in parallel.
     if (!this.loading) {
-      const decoder = window.OfflineAudioContext ? new OfflineAudioContext(1, 1, 16000) : ctx;
+      let decoder: BaseAudioContext = ctx;
+      try {
+        if (window.OfflineAudioContext) decoder = new OfflineAudioContext(1, 1, 16000);
+      } catch {
+        // A browser may expose the constructor but reject the requested sample rate.
+        return unavailable();
+      }
       this.loading = {
         original: this.banks.original.load(decoder),
         analyst: this.banks.analyst.load(decoder),

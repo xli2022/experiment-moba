@@ -360,6 +360,31 @@ it('lets a live takedown take the next turn ahead of analysis and drops stale wa
   expect(n.tick()?.title).toBe('Takedown');
 });
 
+it('rechecks health before airing a queued warning and skips it after a rescue', () => {
+  for (const rescued of [false, true]) {
+    const g = new Game();
+    const n = new Narrator(g);
+    const victim = g.heroes[6];
+    g.tick = 100 * HZ;
+    g.effects = [event('fall', 0, 5)];
+    const first = n.tick()!;
+    g.tick += Math.floor((secondsFor(first) - 0.12) * HZ);
+    victim.hp = 50;
+    g.effects = [event('hit', 1, victim.id, 200)];
+    expect(n.tick()).toBeUndefined();
+
+    g.tick = first.tick + Math.ceil((secondsFor(first) + 0.15) * HZ);
+    g.effects = [];
+    victim.hp = rescued ? victim.max : 26;
+    const next = n.tick()!;
+    if (rescued) expect(next.title).not.toBe('In danger');
+    else {
+      expect(next.title).toBe('In danger');
+      expect(next.detail).toContain('Red’s Leif · 26 HP');
+    }
+  }
+});
+
 it('drops an interruption that has gone stale but keeps the result', () => {
   const g = new Game();
   const n = new Narrator(g);
