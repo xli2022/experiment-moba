@@ -36,12 +36,17 @@ export function notice(msg: string) {
 }
 
 // Each sprite sheet has four columns, one row per hero.
-const skillRows: Record<HeroId, [sheet: 'base' | 'extra', offset: number]> = {
+const skillRows: Record<HeroId, [sheet: 'base' | 'extra' | 'more' | 'storm', offset: number]> = {
   fee: ['base', 0],
   lancelot: ['base', 100],
   azura: ['extra', 0],
   masamune: ['extra', 50],
   efrigid: ['extra', 100],
+  connie: ['more', 0],
+  leif: ['more', 50],
+  yan: ['more', 100],
+  hogan: ['storm', 0],
+  bolton: ['storm', 100],
 };
 
 export function skillBar(id: HeroId, match = false) {
@@ -94,12 +99,14 @@ export function skillTip(id: HeroId, i: number, box: HTMLElement, u?: Unit) {
         ap: u.ap,
         bonusHp: u.stats.hp,
         aid: u.stats.healShield,
+        bonusResists: u.bonusArmor + u.bonusMr,
       }
-    : { ad: h.ad, bonusAd: 0, ap: 0, bonusHp: 0, aid: 0 };
+    : { ad: h.ad, bonusAd: 0, ap: 0, bonusHp: 0, aid: 0, bonusResists: 0 };
+  const range = id === 'connie' && (i === 2 || i === 3) && u ? u.effectiveRange : s.range;
   tip.innerHTML = `<strong>${s.name}${rank ? ' · Rank ' + rank : ''}</strong>
       <small>${cdLabel} &nbsp; • &nbsp; ${costLabel}</small>
       <div>${skillText(s, Math.max(1, rank), liveStats)}</div>
-      <small>${s.castMs ? s.castMs / 1000 + 's cast' : 'Instant'}${s.range ? (s.range >= 9000 ? ' · Global' : ' · ' + s.range + ' range') : ''}${dmgLabel}</small>
+      <small>${s.castMs ? s.castMs / 1000 + 's cast' : 'Instant'}${range ? (range >= 9000 ? ' · Global' : ' · ' + range + ' range') : ''}${dmgLabel}</small>
       ${hint ? `<div class="hint">${hint}</div>` : ''}`;
   positionTip(box);
 }
@@ -115,7 +122,7 @@ export function heroTip(id: HeroId, box: HTMLElement, u?: Unit) {
   const mr = u?.ward ?? h.mr;
   const range = u?.effectiveRange ?? h.range;
   tip.innerHTML = `<strong>${h.passive}</strong>
-      <small>Passive &nbsp; • &nbsp; ${h.role} &nbsp; • &nbsp; LoL: ${h.lolChampion}</small>
+      <small>Passive &nbsp; • &nbsp; ${h.role}</small>
       <div>${h.trait}</div>
       <small>${ad} AD · ${ap} AP · ${as} AS (${windup}ms windup, ${Math.round(h.windupPct * 100)}%)<br>
       ${range} range · ${ms} MS · ${arm} Armor · ${mr} MR${u?.critChance ? ' · ' + u.critChance + '% Crit' : ''}</small>`;

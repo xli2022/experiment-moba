@@ -1,14 +1,34 @@
 import { expect, it } from 'vitest';
 import * as T from 'three';
 import { campDefs, DRAKE_CYCLE, monsters, type MonsterKind } from '../src/game/jungle';
-import { bases, fountains, groves, LIMIT } from '../src/game/map';
+import {
+  bases,
+  findPath,
+  fountains,
+  inWall,
+  LIMIT,
+  nexusTurrets,
+  pt,
+  riverBank,
+  routePoint,
+  wallBlocks,
+  walls,
+} from '../src/game/map';
 import { troops, type Troop } from '../src/game/units';
 import { monster } from '../src/render/wildlife';
 import { minion } from '../src/render/troops';
 import { building, inhibitor } from '../src/render/structures';
 import { landmarks } from '../src/render/landmarks';
 import { Scenery } from '../src/render/forest';
-import { nearSite, sites, standards, woodland } from '../src/render/woodland';
+import {
+  baseCourtyardPolygon,
+  inBaseCourtyard,
+  nearSite,
+  rockBluffs,
+  sites,
+  standards,
+  woodland,
+} from '../src/render/woodland';
 import { randomSource } from '../src/render/pattern';
 
 function checkGeometry(root: T.Object3D) {
@@ -96,16 +116,55 @@ it('regrows the same forest inside blocked ground and keeps objectives and paved
   const inside = trees.filter((t) => Math.max(Math.abs(t.x), Math.abs(t.z)) <= LIMIT / 100);
   const distance = (t: { x: number; z: number }, p: { x: number; z: number }) =>
     Math.hypot(t.x - p.x / 100, t.z - p.z / 100);
-  for (const g of groves) {
-    const stand = inside.filter((t) => distance(t, g) <= g.r / 100);
-    expect(stand.length).toBeGreaterThan(1);
+  const cliffs = walls.filter((w) => w.kind === 'cliff');
+  const wallDist = (t: { x: number; z: number }, w: (typeof cliffs)[number]) => {
+    let best = Infinity;
+    for (let i = 1; i < w.pts.length; i++) {
+      const ax = w.pts[i - 1].x / 100,
+        az = w.pts[i - 1].z / 100;
+      const bx = w.pts[i].x / 100,
+        bz = w.pts[i].z / 100;
+      const dx = bx - ax,
+        dz = bz - az;
+      const len2 = dx * dx + dz * dz;
+      const u = len2 ? Math.max(0, Math.min(1, ((t.x - ax) * dx + (t.z - az) * dz) / len2)) : 0;
+      best = Math.min(best, Math.hypot(t.x - (ax + u * dx), t.z - (az + u * dz)));
+    }
+    return best;
+  };
+  for (const w of cliffs) {
+    const stand = inside.filter((t) => wallDist(t, w) <= w.r / 100);
+    const len = w.pts
+      .slice(1)
+      .reduce((acc, p, i) => acc + Math.hypot(p.x - w.pts[i].x, p.z - w.pts[i].z) / 100, 0);
+    expect(stand.length, w.id).toBeGreaterThanOrEqual(Math.max(4, Math.floor(len * 0.75)));
     for (const t of stand) {
       const tip = { x: t.x, z: t.z - t.height * 0.75 };
-      expect(distance(tip, g)).toBeLessThan(g.r / 100 + 1);
+      expect(wallDist(tip, w)).toBeLessThan(w.r / 100 + 1);
+    }
+    // No jungle cliff wall may protrude into the river channel.
+    for (const p of w.pts) {
+      const px = p.x / 100,
+        pz = p.z / 100;
+      if (Math.abs(pz) <= 50) {
+        const perp = Math.abs(px - riverBank(pz)) * Math.SQRT1_2;
+        expect(perp - w.r / 100, `${w.id} near river`).toBeGreaterThanOrEqual(5.0);
+      }
     }
   }
-  expect(inside.every((t) => groves.some((g) => distance(t, g) < g.r / 100))).toBe(true);
+  expect(inside.every((t) => inWall({ x: t.x * 100, z: t.z * 100 }))).toBe(true);
+  const bluffs = rockBluffs();
+  const stonework = walls.filter((w) => w.kind === 'rampart' || w.kind === 'alcove');
   for (const t of trees) {
+    for (const c of bluffs) {
+      expect(Math.hypot(t.x - c.x, t.z - c.z)).toBeGreaterThanOrEqual(c.radius + t.canopy);
+    }
+    for (const w of stonework) {
+      expect(wallDist(t, w)).toBeGreaterThanOrEqual((w.r / 100) * 1.1 + t.canopy);
+    }
+  }
+  for (const t of trees) {
+    expect(inBaseCourtyard(t.x, t.z)).toBe(false);
     expect(bases.every((b) => distance(t, b) > 15.8)).toBe(true);
     expect(fountains.every((f) => distance(t, f) > 6.3)).toBe(true);
     expect(
@@ -114,6 +173,50 @@ it('regrows the same forest inside blocked ground and keeps objectives and paved
           c.type === 'scuttle' || distance(t, c) >= (c.epic ? 5.2 : c.buff ? 3.2 : 2.52) + t.crown,
       ),
     ).toBe(true);
+  }
+});
+
+it('matches both base courtyard footprints to the ramparts, inhibitors, T3 turrets, and outer landmarks', () => {
+  const bluePoly = baseCourtyardPolygon(0);
+  const redPoly = baseCourtyardPolygon(1);
+  expect(redPoly).toEqual(bluePoly.map(([x, z]) => [-x, -z]));
+  for (const team of [0, 1]) {
+    expect(inBaseCourtyard(bases[team].x / 100, bases[team].z / 100)).toBe(true);
+    expect(inBaseCourtyard(fountains[team].x / 100, fountains[team].z / 100)).toBe(true);
+    for (const nt of nexusTurrets[team]) {
+      expect(inBaseCourtyard(nt.x / 100, nt.z / 100)).toBe(true);
+    }
+    for (const lane of [0, 1, 2]) {
+      const inhib = routePoint(team, lane, 1);
+      const t3 = routePoint(team, lane, 2);
+      const t2 = routePoint(team, lane, 3);
+      expect(inBaseCourtyard(inhib.x / 100, inhib.z / 100)).toBe(true);
+      expect(inBaseCourtyard(t3.x / 100, t3.z / 100)).toBe(true);
+      expect(inBaseCourtyard(t2.x / 100, t2.z / 100)).toBe(false);
+    }
+  }
+  for (const s of sites) expect(inBaseCourtyard(s.x, s.z)).toBe(false);
+  for (const flag of standards.flat()) expect(inBaseCourtyard(flag.x, flag.z)).toBe(false);
+});
+
+it('finds unobstructed paths from both bases into Top/Bot Alcoves, Epic Pits, and every jungle camp', () => {
+  const targets = [
+    pt(-6530, -6530), // Top Alcove pocket
+    pt(6530, 6530), // Bot Alcove pocket
+    pt(0, 0), // Mid river ford
+    ...campDefs.map((c) => pt(c.x, c.z)),
+  ];
+  for (const team of [0, 1]) {
+    const start = bases[team];
+    for (const target of targets) {
+      const path = findPath(start, target, team);
+      expect(path.length).toBeGreaterThan(0);
+      let prev = start;
+      for (const step of path) {
+        expect(wallBlocks(prev, step, team), `team ${team} -> ${target.x},${target.z}`).toBe(false);
+        prev = step;
+      }
+    }
   }
 });
 

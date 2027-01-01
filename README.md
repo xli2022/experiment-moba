@@ -2,15 +2,20 @@
 
 **[Play Pridefall on GitHub Pages](https://xli2022.github.io/experiment-moba/)**
 
-Pridefall is a 5v5 browser MOBA built with TypeScript, Three.js and Vite. Teams fight across three lanes in **Pridefall Kingdom**. All five heroes have animated models, hand-painted portraits, a passive and four abilities. Bots pick heroes missing from your team. Friends can still choose the same hero. The game builds [troops, jungle creatures, structures and scenery](ART.md#battlefield-models) locally with Three.js.
+Pridefall is a 5v5 browser MOBA built with TypeScript, Three.js and Vite. Teams fight across three lanes in **Pridefall Kingdom**. All ten heroes have animated models, hand-painted portraits, a passive and four abilities spanning five League of Legends roles (Bot Marksman, Top Tank/Juggernaut, Bot Support, Jungle Fighter/Assassin, Mid Mage). Bots fill the missing roles on each team. Friends can still choose the same hero. The game builds [troops, jungle creatures, structures and scenery](ART.md#battlefield-models) locally with Three.js.
 
 | Hero | LoL Blueprint | Role | Play style |
 | --- | --- | --- | --- |
-| Fee | Ashe | Marksman | Slow targets with Frost Shot, fire Volley cones, scout with Hawkshot, and initiate globally with Enchanted Crystal Arrow. |
-| Lancelot | Garen | Juggernaut | Cleanse slows and silence foes with Decisive Strike, spin to shred armor with Judgment, and execute with Demacian Justice true damage. |
-| Azura | Seraphine | Support | Echo every third spell to shield, heal, root, and charm teams across extending Encore waves. |
-| Masamune | Akali | Assassin | Vanish inside Twilight Shroud, mark foes with Shuriken Flip, and execute low-health targets with Perfect Execution. |
-| Efrigid | Lissandra | Mage | Shatter waves with Ice Shard, blink with Glacial Path, freeze targets or enter stasis with Frozen Tomb, and raise Frozen Thralls. |
+| Fee | Ashe | Marksman (Bot) | Slow targets with Frost Shot, fire Volley cones, scout with Hawkshot, and initiate globally with Enchanted Crystal Arrow. |
+| Lancelot | Garen | Juggernaut (Top) | Cleanse slows and silence foes with Decisive Strike, spin to shred armor with Judgment, and execute with Demacian Justice true damage. |
+| Azura | Seraphine | Support (Bot) | Echo every third spell to shield, heal, root, and charm teams across extending Encore waves. |
+| Masamune | Akali | Assassin (Jungle) | Vanish inside Twilight Shroud, mark foes with Shuriken Flip, and execute low-health targets with Perfect Execution. |
+| Efrigid | Lissandra | Mage (Mid) | Shatter waves with Ice Shard, blink with Glacial Path, freeze targets or enter stasis with Frozen Tomb, and raise Frozen Thralls. |
+| Connie | Tristana | Marksman (Bot) | Scale attack range with Draw a Bead, surge AS with Rapid Fire, reset Rocket Jump on takedowns or 4-stack Explosive Charges, and knock foes back with Buster Shot. |
+| Leif | Ornn | Vanguard (Top) | Forge items anywhere out of combat with Living Forge, shatter Volcanic Rupture magma pillars with Searing Charge, apply Brittle with Unstoppable Bellows Breath, and headbutt Call of the Forge God. |
+| Yan | Zilean | Support (Bot) | Store bonus XP in Time in a Bottle, chain double Time Bomb stuns with Rewind, haste allies or slow foes with Time Warp, and defy death with Chronoshift. |
+| Hogan | Olaf | Fighter (Jungle) | Fight faster and lifesteal more at low HP with Berserker Rage, retrieve thrown Undertow axes, cleave with true-damage Reckless Swing, and cleanse CC to stay Unstoppable in Ragnarok. |
+| Bolton | Xerath | Mage (Mid) | Restore mana with Mana Surge, charge long-range Arcanopulse beams, slow with Eye of Destruction, stun with Shocking Orb, and rain down Rite of the Arcane barrages. |
 
 See [the hero comparisons and balance notes](BALANCE.md) for match pacing, attack timing, troop rewards and item builds.
 
@@ -43,7 +48,7 @@ The workflow reads the site prefix from GitHub Pages. Local builds and previews 
 
 ## First match
 
-The five-second [opening video](assets/intro.mp4) plays once per page load while the heroes load. Use **Skip** or **Esc** to go straight to selection. If the browser blocks autoplay with sound, the video starts muted. You can enable its audio in the bottom corner.
+The five-second [opening video](assets/intro.mp4) plays once per page load while the heroes load. Use **Skip** or **Esc** to go straight to selection. If the browser blocks autoplay with sound, the video starts muted.
 
 After your first click, tap or key press, [World 1 music](ART.md#music-and-hero-voices) plays in hero selection and switches to the battle theme during matches. Choosing a hero plays one of their voice lines. The speaker button mutes music, voices and effects together.
 
@@ -117,6 +122,6 @@ npm run test:browser
 
 Vitest compares checksums across two simulations for four minutes of game time. It also covers route planning, combat, effects, objectives, recall, respawn, upgrades, command validation, ten simulated participants, disconnections and divergence detection. The balance check rotates both teams across 25 full bot matches and fails if any game reaches 45 minutes without a winner.
 
-The browser suite uses installed Google Chrome by default. Set `CHROME_PATH` to use a specific Chrome or Chromium executable. It builds and serves the game, checks the five portraits and hero selection at desktop and mobile sizes, runs solo and three-player multiplayer checks and writes screenshots to `.checks/`. Online tests use separate browser contexts and real WebRTC data channels. A local test relay limits the third player to one discovery relay and drops its first message. The suite does not exercise internet routing or public relay availability.
+The browser suite uses installed Google Chrome by default. Set `CHROME_PATH` to use a specific Chrome or Chromium executable. It builds and serves the game, checks all ten portraits and hero selection at desktop and mobile sizes, runs solo and three-player multiplayer checks and writes screenshots to `.checks/`. Online tests use separate browser contexts and real WebRTC data channels. A local test relay limits the third player to one discovery relay and drops its first message. The suite does not exercise internet routing or public relay availability.
 
 The [mobile check](scripts/check-mobile.mjs) measures WebGL texture allocations and checks the pixels drawn by each hero, the selection effects, Judgment and Recall. It also rotates the viewport during a match. To include Playwright's iPhone profile in WebKit, run `npx playwright-core install webkit` once, then `TEST_WEBKIT=1 npm run test:browser`. Emulation uses the host GPU. A physical iPhone can have different graphics and memory limits.

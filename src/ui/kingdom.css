@@ -31,10 +31,6 @@
   color: #ffebbd;
   box-shadow: 0 2px 12px #0006;
 }
-#introSound {
-  width: 3em;
-  border-radius: 50%;
-}
 #skipIntro {
   padding: 0 1.35em;
   gap: 0.55em;
@@ -68,7 +64,6 @@
 nav .plain,
 .utilities .plain,
 .panel .close,
-#introSound,
 #skipIntro {
   --face: linear-gradient(#53e4fe, #139cf2 43%, #0571d4 50%, #1699f4 88%, #1663bc 89%);
   --lip: #0c4484;
@@ -119,8 +114,7 @@ nav .plain,
 }
 nav .plain,
 .utilities .plain,
-.panel .close,
-#introSound {
+.panel .close {
   width: 2.24em;
   height: 2.24em;
   border-radius: 50%;
@@ -129,7 +123,6 @@ nav .plain,
   --light: #bffffa;
 }
 .plain .icon,
-#introSound .icon,
 .heroTrait .icon {
   stroke-width: 2.35;
   filter: drop-shadow(0 0.08em #15254280);
@@ -143,7 +136,6 @@ nav .plain,
   --lip: #9c2217;
   --light: #ffd987;
 }
-#introSound,
 #skipIntro {
   font-size: 1em;
 }

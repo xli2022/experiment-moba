@@ -1,7 +1,7 @@
 import { HZ } from '../game/commands';
 import type { Unit, CampState, Game } from '../game/game';
 import { heroIds, type HeroId } from '../game/heroes';
-import { MAP_HALF, MAP_SPAN, lanes, type Point } from '../game/map';
+import { baseGates, brushes, MAP_HALF, MAP_SPAN, lanes, walls, type Point } from '../game/map';
 import { heroArt } from './heroArt';
 import { MAP_SIZE } from './surface';
 import type { woodland } from './woodland';
@@ -70,16 +70,62 @@ export class Minimap {
     crop(ctx, atlas);
     ctx.fillStyle = '#112d385c';
     ctx.fillRect(0, 0, size, size);
-    // Preserve lane contrast when the entire arena is only 90 CSS pixels wide.
+    // Preserve lane contrast when the entire arena is only 90 CSS pixels wide (smooth corners on Top/Bot).
     ctx.beginPath();
-    for (const lane of lanes) {
+    lanes.forEach((lane, idx) => {
       ctx.moveTo(pixel(lane[0].x), pixel(lane[0].z));
-      for (const p of lane) ctx.lineTo(pixel(p.x), pixel(p.z));
-    }
+      if (idx === 0 || idx === 2) {
+        const s = idx === 0 ? -1 : 1;
+        for (let i = 1; i <= 4; i++) ctx.lineTo(pixel(lane[i].x), pixel(lane[i].z));
+        const sx = idx === 0 ? -6200 : 4550,
+          sz = idx === 0 ? -4550 : 6200;
+        const ex = idx === 0 ? -4550 : 6200,
+          ez = idx === 0 ? -6200 : 4550;
+        ctx.lineTo(pixel(sx), pixel(sz));
+        ctx.quadraticCurveTo(pixel(s * 6160), pixel(s * 6160), pixel(ex), pixel(ez));
+        for (let i = 6; i < lane.length; i++) ctx.lineTo(pixel(lane[i].x), pixel(lane[i].z));
+      } else {
+        for (const p of lane) ctx.lineTo(pixel(p.x), pixel(p.z));
+      }
+    });
     ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
     ctx.strokeStyle = '#ffe6a764';
     ctx.lineWidth = 12;
     ctx.stroke();
+    // Crisp Summoner's Rift terrain silhouettes: cliff walls, C-pits, alcoves, base ramparts, and gates
+    for (const w of walls) {
+      ctx.beginPath();
+      ctx.moveTo(pixel(w.pts[0].x), pixel(w.pts[0].z));
+      for (let i = 1; i < w.pts.length; i++) ctx.lineTo(pixel(w.pts[i].x), pixel(w.pts[i].z));
+      const lw = Math.max(4, w.r * 2 * k);
+      ctx.strokeStyle = '#081b21';
+      ctx.lineWidth = lw + 2.5;
+      ctx.stroke();
+      ctx.strokeStyle =
+        w.kind === 'rampart'
+          ? '#6f8591'
+          : w.kind === 'pit'
+            ? '#473c52'
+            : w.kind === 'alcove'
+              ? '#5b7268'
+              : '#194943';
+      ctx.lineWidth = lw;
+      ctx.stroke();
+    }
+    // Distinct Summoner's Rift stealth Brush silhouettes
+    for (const br of brushes) {
+      ctx.beginPath();
+      ctx.moveTo(pixel(br.a.x), pixel(br.a.z));
+      ctx.lineTo(pixel(br.b.x), pixel(br.b.z));
+      const lw = Math.max(4.5, br.r * 2 * k);
+      ctx.strokeStyle = '#153b22';
+      ctx.lineWidth = lw + 1.8;
+      ctx.stroke();
+      ctx.strokeStyle = '#48a44a';
+      ctx.lineWidth = lw;
+      ctx.stroke();
+    }
     for (const tree of trees) {
       const x = pixel(tree.x * 100),
         y = pixel(tree.z * 100),
@@ -207,6 +253,14 @@ export class Minimap {
     const res = ctx.canvas.width / size;
     ctx.setTransform(res, 0, 0, res, 0, 0);
     ctx.drawImage(this.base, 0, 0, size, size);
+    for (const g of baseGates) {
+      ctx.beginPath();
+      ctx.moveTo(pixel(g.a.x), pixel(g.a.z));
+      ctx.lineTo(pixel(g.b.x), pixel(g.b.z));
+      ctx.strokeStyle = g.team === p.team ? ally : enemy;
+      ctx.lineWidth = 4;
+      ctx.stroke();
+    }
     ctx.globalAlpha = 0.42;
     crop(ctx, mist);
     ctx.globalAlpha = 1;

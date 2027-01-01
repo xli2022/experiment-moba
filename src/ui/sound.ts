@@ -106,9 +106,9 @@ export class Mixer {
 
   // Reserve one channel for the local hero, independent of the combat voice limit.
   speak(bank: AudioBuffer, hero: HeroId, cue: VoiceCue) {
+    const [start, length] = nextLine(hero, cue);
     const ctx = this.ctx;
     if (this.line) fadeOut(this.line, ctx.currentTime);
-    const [start, length] = nextLine(hero, cue);
     const source = ctx.createBufferSource();
     source.buffer = bank;
     const volume = ctx.createGain();

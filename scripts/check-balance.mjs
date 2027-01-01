@@ -6,38 +6,57 @@ const { Game } = await load('game.ts');
 const { lineup, HZ } = await load('commands.ts');
 const { heroIds, heroes } = await load('heroes.ts');
 
-// Rotate both lineups across seats (25 matches) up to 45 minutes of Summoner's Rift time.
+// Run 25 role-balanced 5v5 matches using all 10 heroes (1 per role on each side,
+// including Classic 5 vs New 5, New 5 vs Classic 5, and 23 mixed role matchups).
+const roles = [
+  ['fee', 'connie'],
+  ['lancelot', 'leif'],
+  ['azura', 'yan'],
+  ['masamune', 'hogan'],
+  ['efrigid', 'bolton'],
+];
+const masks = [0, 31];
+for (let m = 1; masks.length < 25; m++) {
+  const mask = (m * 7) % 32;
+  if (!masks.includes(mask)) masks.push(mask);
+}
 const stats = Object.fromEntries(
-  heroIds.map((id) => [id, { kills: 0, deaths: 0, assists: 0, cs: 0, earned: 0, level: 0 }]),
+  heroIds.map((id) => [
+    id,
+    { games: 0, wins: 0, kills: 0, deaths: 0, assists: 0, cs: 0, earned: 0, level: 0 },
+  ]),
 );
 const wins = [0, 0],
   towers = [0, 0, 0],
   times = [];
 let peak = 0;
-for (const a of heroIds.keys()) {
-  for (const b of heroIds.keys()) {
-    const seats = lineup();
-    seats.forEach((s, i) => {
-      s.hero = heroIds[(i + (i < 5 ? a : b)) % heroIds.length];
-    });
-    const game = new Game(seats);
-    let first;
-    while (game.winner === -1 && game.tick < HZ * 2700) {
-      game.step({ tick: game.tick, orders: [], leavers: [] });
-      peak = Math.max(peak, game.units.length);
-      first ??= game.towers.find((t) => !t.alive);
-    }
-    if (game.winner < 0) {
-      console.error('No winner after 45 minutes for rotations', a, b);
-      process.exitCode = 1;
-    } else {
-      wins[game.winner]++;
-      times.push(Number((game.tick / HZ / 60).toFixed(2)));
-    }
-    if (first) towers[first.lane]++;
-    for (const u of game.heroes) {
-      for (const stat of Object.keys(stats[u.hero])) stats[u.hero][stat] += u[stat];
-    }
+for (const mask of masks) {
+  const seats = lineup();
+  for (let r = 0; r < 5; r++) {
+    const bit = (mask >> r) & 1;
+    seats[r].hero = roles[r][bit];
+    seats[r + 5].hero = roles[r][1 - bit];
+  }
+  const game = new Game(seats);
+  let first;
+  while (game.winner === -1 && game.tick < HZ * 2700) {
+    game.step({ tick: game.tick, orders: [], leavers: [] });
+    peak = Math.max(peak, game.units.length);
+    first ??= game.towers.find((t) => !t.alive);
+  }
+  if (game.winner < 0) {
+    console.error('No winner after 45 minutes for mask', mask);
+    process.exitCode = 1;
+  } else {
+    wins[game.winner]++;
+    times.push(Number((game.tick / HZ / 60).toFixed(2)));
+  }
+  if (first) towers[first.lane]++;
+  for (const u of game.heroes) {
+    const row = stats[u.hero];
+    row.games++;
+    if (game.winner === u.team) row.wins++;
+    for (const stat of ['kills', 'deaths', 'assists', 'cs', 'earned', 'level']) row[stat] += u[stat];
   }
 }
 times.sort((a, b) => a - b);
@@ -51,13 +70,18 @@ console.log(
 );
 console.log('Peak units', peak);
 console.table(
-  heroIds.map((id) => ({
-    hero: `${heroes[id].name} (${heroes[id].lolChampion})`,
-    ...Object.fromEntries(
-      Object.entries(stats[id]).map(([key, sum]) => [
-        key,
-        Number((sum / (heroIds.length ** 2 * 2)).toFixed(1)),
-      ]),
-    ),
-  })),
+  heroIds.map((id) => {
+    const s = stats[id];
+    const n = Math.max(1, s.games);
+    return {
+      hero: heroes[id].name,
+      winPct: Math.round((s.wins * 100) / n) + '%',
+      ...Object.fromEntries(
+        ['kills', 'deaths', 'assists', 'cs', 'earned', 'level'].map((key) => [
+          key,
+          Number((s[key] / n).toFixed(1)),
+        ]),
+      ),
+    };
+  }),
 );

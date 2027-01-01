@@ -1,4 +1,4 @@
-import { Sphere, Triangle, Vector3, type TypedArray } from 'three';
+import { Box3, Sphere, Triangle, Vector3, type TypedArray } from 'three';
 import { Octree } from 'three/addons/math/Octree.js';
 
 type Surface = { position: TypedArray; index: TypedArray };
@@ -55,7 +55,7 @@ function matchSurface(part: Surface, tree: Octree, pieces: Map<number, Face[]>) 
     search.center.fromArray(part.position, 3 * i);
     candidates.length = 0;
     for (search.radius = 0.005; !candidates.length; search.radius *= 2) {
-      if (search.radius > 0.1) throw new Error('Lobby mesh does not match the rig');
+      if (search.radius > 0.4) throw new Error('Lobby mesh does not match the rig');
       tree.getSphereTriangles(search, candidates);
     }
     const face = nearest(search.center, candidates);
@@ -73,23 +73,94 @@ function matchSurface(part: Surface, tree: Octree, pieces: Map<number, Face[]>) 
     if (count > total / 2) majority.set(id, winner);
   }
   const projected = new Vector3();
+  const islandMaxDist = new Map<number, number>();
+  const reprojected = new Map<number, { face: Face; dist: number }>();
   for (let i = 0; i < target.length; i++) {
-    const island = majority.get(target[i]);
+    const id = target[i];
+    const island = majority.get(id);
     if (island === undefined || island === matches[i].island) continue;
     const vertex = search.center.fromArray(part.position, 3 * i);
     const face = nearest(vertex, pieces.get(island)!);
+    const dist = face.closestPointToPoint(vertex, projected).distanceTo(vertex);
+    reprojected.set(i, { face, dist });
+    if (dist > (islandMaxDist.get(id) ?? 0)) islandMaxDist.set(id, dist);
+  }
+  for (const [i, { face, dist }] of reprojected) {
     // Fee's upper arm, for example, is joined to her torso only in the
-    // detailed export. Don't pull it back onto a distant torso triangle.
-    if (face.closestPointToPoint(vertex, projected).distanceTo(vertex) < 0.05) matches[i] = face;
+    // detailed export and extends far past 0.08m. When an entire connected
+    // island stays within 0.08m of its winning layer, keep the whole piece
+    // on that layer so inner skirt linings cannot tear onto a nearby leg.
+    const limit = (islandMaxDist.get(target[i]) ?? 0) < 0.08 ? 0.08 : 0.05;
+    if (dist < limit) matches[i] = face;
   }
   return matches;
+}
+
+// Merge fragmented multi-bone sub-strips (such as detached skirt hems) back
+// into a much larger nearby rig island that already carries all of their bones.
+// Single-bone rigid accessories and separate full garments stay independent so
+// armor plates or cloaks never merge into unrelated body layers.
+function rigLayers(body: Surface & Skin, raw: Uint32Array) {
+  const { position, joints, weights } = body;
+  const bones = new Map<number, Set<number>>();
+  const boxes = new Map<number, Box3>();
+  const counts = new Map<number, number>();
+  const vertex = new Vector3();
+  for (let i = 0; i < raw.length; i++) {
+    const id = raw[i];
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+    let set = bones.get(id);
+    if (!set) {
+      set = new Set();
+      bones.set(id, set);
+      boxes.set(id, new Box3());
+    }
+    boxes.get(id)!.expandByPoint(vertex.fromArray(position, 3 * i));
+    for (let k = 0; k < 4; k++) {
+      if (weights[4 * i + k] >= 0.05) set.add(joints[4 * i + k]);
+    }
+  }
+  const order = [...counts.keys()].sort((a, b) => counts.get(b)! - counts.get(a)!);
+  const parent = new Map(order.map((id) => [id, id]));
+  const root = (id: number): number => (parent.get(id) === id ? id : root(parent.get(id)!));
+  const padded = new Box3();
+  for (let i = order.length - 1; i >= 0; i--) {
+    const small = order[i];
+    const smallBones = bones.get(small)!;
+    if (smallBones.size < 2) continue;
+    const smallCount = counts.get(small)!;
+    const smallBox = boxes.get(small)!;
+    let match: number | undefined;
+    let bestBones = Infinity;
+    for (let j = 0; j < i; j++) {
+      const big = order[j];
+      if (smallCount * 4 > counts.get(big)!) continue;
+      const bigBones = bones.get(big)!;
+      if (smallBones.size > bigBones.size || bigBones.size >= bestBones) continue;
+      let subset = true;
+      for (const bone of smallBones) {
+        if (!bigBones.has(bone)) {
+          subset = false;
+          break;
+        }
+      }
+      if (!subset) continue;
+      padded.copy(boxes.get(big)!).expandByScalar(0.02);
+      if (padded.intersectsBox(smallBox)) {
+        match = big;
+        bestBones = bigBones.size;
+      }
+    }
+    if (match !== undefined) parent.set(small, match);
+  }
+  return raw.map(root);
 }
 
 // Both exports use the same bind pose. Interpolate the rig's weights at the
 // projected point, keeping the four strongest influences per detailed vertex.
 export function fitLobbyModel({ body, parts }: FitRequest): Skin[] {
   const { position, index } = body;
-  const source = islands(body);
+  const source = rigLayers(body, islands(body));
   const tree = new Octree();
   const pieces = new Map<number, Face[]>();
   for (let i = 0; i < index.length; i += 3) {

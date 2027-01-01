@@ -4,13 +4,14 @@ import { readdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
 const assets = join(process.argv[2] ?? '../../athena', 'client', 'Assets');
+const ffmpegBin = process.env.FFMPEG || 'ffmpeg';
 const rate = 44100;
 const pcm = ['-ac', '1', '-ar', String(rate), '-f', 'f32le'];
 const encode = ['-map_metadata', '-1', '-c:a', 'libmp3lame', '-b:a'];
 function ffmpeg(args, input) {
-  return execFileSync('ffmpeg', ['-v', 'error', '-y', ...args], {
+  return execFileSync(ffmpegBin, ['-v', 'error', '-y', ...args], {
     input,
-    maxBuffer: 32 << 20,
+    maxBuffer: 128 << 20,
     windowsHide: true,
   });
 }
@@ -30,16 +31,31 @@ const table = [
   'export const voiceRate = ' + rate + ';',
   'export const voiceRegions = {',
 ];
-for (const hero of ['Fee', 'Lancelot', 'Azura', 'Masamune', 'Efrigid']) {
+for (const hero of [
+  'Fee',
+  'Lancelot',
+  'Azura',
+  'Masamune',
+  'Efrigid',
+  'Connie',
+  'Leif',
+  'Yan',
+  'Hogan',
+  'Bolton',
+]) {
   const folder = join(assets, 'Heroes', hero, 'Sounds', 'AudioClips', 'VO');
   const files = readdirSync(folder)
-    .filter((name) => name.endsWith('.wav'))
+    .filter((name) => name.endsWith('.wav') && !(hero === 'Connie' && name.includes('Connie2')))
     .sort()
     .map((name) => join(folder, name));
   if (hero === 'Azura') {
     // AzuraDeath.prefab references these two clips outside her VO folder.
     for (const name of ['Azura_GomenNasai.wav', 'Azura_ImSorry.wav'])
       files.push(join(assets, 'Unused', 'Audio', name));
+  }
+  if (hero === 'Leif') {
+    // Give Leif a second death take alongside ToVahallaIReturn.
+    files.push(join(assets, 'Unused', 'Audio', 'LeifRedbeard_DeathGrunt.wav'));
   }
   table.push('  ' + hero.toLowerCase() + ': {');
   for (const file of files) {

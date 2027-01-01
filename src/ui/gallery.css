@@ -275,7 +275,7 @@ nav .plain:first-child {
 footer {
   bottom: 0;
   height: 16.9%;
-  font-size: min(1.46vw, 2.55vh);
+  font-size: min(1.42vw, 2.48vh);
   padding-top: 0.34em;
   background: linear-gradient(#410e0930, #360b1261), var(--wood);
   border-top: 0.18em solid #341714;
@@ -312,11 +312,11 @@ footer:after {
   align-items: center;
 }
 #choices {
-  gap: 1.12em;
-  margin-left: 0.8em;
+  gap: 0.56em;
+  margin-left: 0.6em;
 }
 .chooseTitle {
-  font: 400 1.3em/0.98 var(--display);
+  font: 400 1.12em/0.98 var(--display);
   text-transform: uppercase;
   text-align: center;
   letter-spacing: 0.02em;
@@ -324,37 +324,38 @@ footer:after {
   paint-order: stroke fill;
   -webkit-text-stroke: 0.19em #411f13;
   text-shadow: 0 0.12em #441912;
-  margin-right: 0.22em;
+  margin-right: 0.18em;
 }
 .portrait {
   position: relative;
-  width: 4.48em;
-  height: 4.48em;
-  margin-bottom: 0.47em;
+  width: 3.38em;
+  height: 3.38em;
+  margin-bottom: 0.45em;
   background: linear-gradient(155deg, #fff6ad, #ffab1b 40%, #9e4916 57%, #ffe27c);
-  border-radius: 0.84em;
-  border: 0.16em solid #321515;
+  border-radius: 0.68em;
+  border: 0.14em solid #321515;
   box-shadow:
-    0 0.16em #301311,
-    0 0.25em 0.25em #20081182,
+    0 0.14em #301311,
+    0 0.22em 0.22em #20081182,
     inset 0 0.08em #fff9a3;
-  padding: 0.2em;
+  padding: 0.16em;
 }
 .portrait img {
   width: 100%;
   height: 100%;
-  border-radius: 0.54em;
-  border: 0.1em solid #481c18;
+  border-radius: 0.44em;
+  border: 0.09em solid #481c18;
   object-fit: cover;
 }
 .portrait b {
   position: absolute;
-  bottom: -0.76em;
+  bottom: -0.78em;
   color: white;
-  font: 400 0.9em var(--display);
+  font: 400 0.76em var(--display);
   paint-order: stroke fill;
   -webkit-text-stroke: 0.225em #3a1711;
   text-shadow: 0 0.11em #281013;
+  white-space: nowrap;
 }
 .portrait span {
   display: none;
@@ -365,9 +366,9 @@ footer:after {
 .portrait[aria-pressed='true'] {
   background: linear-gradient(#fffbbd, #ffbc14);
   box-shadow:
-    0 0 0 0.11em #fffda9,
-    0 0 1em 0.08em #ffbc24,
-    0 0.18em #49160e;
+    0 0 0 0.1em #fffda9,
+    0 0 0.85em 0.06em #ffbc24,
+    0 0.16em #49160e;
 }
 .portrait[aria-pressed='true'] b {
   color: #ffe46b;
@@ -376,35 +377,35 @@ footer:after {
   display: grid;
   place-items: center;
   background: linear-gradient(#acfa32, #29a216);
-  width: 1.5em;
-  height: 1.5em;
+  width: 1.28em;
+  height: 1.28em;
   position: absolute;
-  top: -0.55em;
-  right: -0.57em;
+  top: -0.46em;
+  right: -0.48em;
   border-radius: 50%;
-  border: 0.115em solid #441e0e;
+  border: 0.105em solid #441e0e;
   box-shadow:
     0 0.065em #211912,
     inset 0 0.08em #faffcf;
 }
 .portrait span .icon {
-  width: 0.99em;
-  height: 0.99em;
+  width: 0.85em;
+  height: 0.85em;
   filter: drop-shadow(0 1px #204500);
 }
 .portrait span .icon path {
   stroke-width: 4;
 }
 .actions {
-  gap: 1.5em;
-  margin-right: 1em;
+  gap: 1em;
+  margin-right: 0.6em;
 }
 .actions button {
-  font-size: 1.28em;
-  min-height: 2.71em;
-  min-width: 9.2em;
-  padding: 0.25em 0.8em;
-  gap: 0.41em;
+  font-size: 1.15em;
+  min-height: 2.65em;
+  min-width: 8.2em;
+  padding: 0.25em 0.7em;
+  gap: 0.36em;
   letter-spacing: 0.012em;
 }
 .actionArt {
@@ -422,27 +423,27 @@ footer:after {
     display: none;
   }
   footer {
-    font-size: 1.57vw;
+    font-size: 1.52vw;
     height: 15.8%;
   }
   #choices {
-    gap: 1.23em;
+    gap: 0.54em;
   }
   .portrait {
-    width: 4.96em;
-    height: 4.96em;
+    width: 3.4em;
+    height: 3.4em;
   }
   #rotate {
     left: 43%;
     width: 55%;
   }
   .actions {
-    gap: 1em;
+    gap: 0.8em;
   }
   .actions button {
-    min-width: 8.6em;
+    min-width: 7.4em;
     padding: 0.24em 0.46em;
-    font-size: 1.3em;
+    font-size: 1.14em;
   }
   header {
     height: 13.5%;
@@ -520,12 +521,12 @@ footer:after {
     display: none;
   }
   #heroInfo .skills {
-    top: 68.7%;
-    --s: min(13.6vw, 7vh);
+    top: 62.6%;
+    --s: min(13.2vw, 6.6vh);
     gap: calc(var(--s) * 0.33);
   }
   #heroInfo .heroTrait {
-    top: 75.1%;
+    top: 69.2%;
     color: #fff3bf;
     font-size: 1em;
     text-shadow: 0 1px #301619;
@@ -538,45 +539,50 @@ footer:after {
   }
   #shadow {
     left: 50%;
-    top: 58%;
+    top: 53.5%;
     width: 49vw;
   }
   .rotateHint {
     font-size: 1.4vh;
-    top: 61.9%;
+    top: 57%;
     left: 50%;
   }
   #rotate {
-    height: 43%;
+    height: 39%;
     width: 100%;
     left: 0;
-    top: 21.2%;
+    top: 20.5%;
   }
   #shade {
     background: linear-gradient(transparent 52%, #3817070a 58%, #260f12ce 81%);
   }
   footer {
-    height: 20.5%;
-    padding: 1vh 4vw 1.7vh;
+    height: 26.2%;
+    padding: 0.9vh 4vw 1.2vh;
     flex-direction: column;
-    gap: 2.22vh;
+    gap: 1.45vh;
     justify-content: center;
-    font-size: min(3.03vw, 1.67vh);
+    font-size: min(2.85vw, 1.52vh);
   }
   footer:after,
   footer:before {
     display: none;
   }
   #choices {
+    display: grid;
+    grid-template-columns: repeat(5, auto);
+    justify-content: center;
     margin: 0;
-    gap: min(4.6vw, 2.3vh);
+    row-gap: min(3.4vw, 1.65vh);
+    column-gap: min(3.6vw, 1.9vh);
   }
   .portrait {
-    width: min(13.5vw, 6.74vh);
-    height: min(13.5vw, 6.74vh);
+    width: min(12.6vw, 5.8vh);
+    height: min(12.6vw, 5.8vh);
+    margin-bottom: 0.35em;
   }
   .portrait b {
-    font-size: 1em;
+    font-size: 0.9em;
   }
   .actions {
     width: min(100%, 54vh);
@@ -584,8 +590,8 @@ footer:after {
     margin: 0;
   }
   .actions button {
-    font-size: 1.27em;
-    min-height: 3.26em;
+    font-size: 1.2em;
+    min-height: 2.8em;
     min-width: 0;
     flex: 1;
     gap: 0.3em;

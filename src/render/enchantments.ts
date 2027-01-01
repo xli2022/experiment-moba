@@ -1,5 +1,6 @@
 import { HZ } from '../game/commands';
 import type { Game, Unit, Zone } from '../game/game';
+import { brushAt } from '../game/map';
 import { Radiance, along, offset, sat, tau, up, world, type Vec } from './radiance';
 import {
   ice,
@@ -234,8 +235,69 @@ function zone(f: Radiance, z: Zone, time: number, enemy: boolean) {
       f.star(gem, 0.91, color, alpha);
       break;
     }
+    case 'magmaPillar': {
+      const ready = (z.readyAt ?? 0) / HZ <= time;
+      const grow = ready ? 1 : sat(1 - ((z.readyAt ?? 0) / HZ - time) / 1.125);
+      f.pool(p, 1.45, 0xff6418, 0.55 * alpha);
+      f.ink.band(p, 0.95, 0.12, sun, 0.85 * alpha);
+      const h = (0.4 + 2.35 * grow) * alpha;
+      f.crystal(p, up(p, h), 0.52 * (0.5 + 0.5 * grow), 0x3b120a, 0xff5a14, sun, alpha);
+      if (ready) {
+        for (let i = 0; i < 4; i++) {
+          const a = (i * tau) / 4 + 0.4;
+          const root = along(p, a, 0.46);
+          f.crystal(root, along(root, a, 0.25, 0, h * 0.62), 0.22, 0x4b180c, 0xff8020, ivory, alpha);
+        }
+        f.star(up(p, h), 0.72, sun, alpha);
+      }
+      break;
+    }
+    case 'timeBomb': {
+      const fuse = sat(1 - remain / 3);
+      f.ink.band(p, r, 0.055, purple, 0.7 * alpha);
+      f.ink.band(p, r * fuse, 0.075, sun, 0.9 * alpha);
+      const orb = up(p, 2.15 + 0.15 * Math.sin(time * 9));
+      f.crystal(up(orb, -0.35), up(orb, 0.35), 0.32, 0x4a1c88, purple, ivory, alpha);
+      f.star(orb, 0.65, sun, alpha, time * 5);
+      break;
+    }
+    case 'droppedAxe': {
+      f.ink.band(p, r, 0.055, mint, 0.88 * alpha);
+      f.ink.band(p, r, 0.35, mint, 0.2 * alpha, 0);
+      const hilt = up(p, 1.35);
+      f.ink.line(p, hilt, 0.12, 0x8b5528, alpha);
+      f.crystal(up(p, 0.2), up(p, 0.95), 0.38, 0x3c526b, mint, ivory, alpha);
+      f.star(up(p, 0.75), 0.62, mint, alpha, time * 3);
+      break;
+    }
+    case 'eyeOfDestruction':
+    case 'arcaneBarrage': {
+      const dur = z.kind === 'eyeOfDestruction' ? 0.528 : 0.627;
+      const charge = sat(1 - remain / dur);
+      const c = enemy ? 0xff7054 : ice;
+      f.pool(p, r, c, 0.28 + 0.32 * charge);
+      f.ink.band(p, r, 0.08, c, 0.95);
+      f.ink.band(p, r * (1 - charge * 0.85), 0.09, ivory, 0.92);
+      if (z.kind === 'eyeOfDestruction') {
+        f.ink.band(p, 1.25, 0.06, sun, 0.9);
+      }
+      break;
+    }
+    case 'explosiveBomb': {
+      const stacks = z.stacks ?? 0;
+      const ringR = Math.min(3.2, r);
+      f.ink.band(p, ringR, 0.05, sun, 0.62);
+      const bombPos = up(p, 2.25);
+      f.crystal(up(bombPos, -0.32), up(bombPos, 0.32), 0.28 + stacks * 0.05, 0x7c2c10, 0xff7820, sun);
+      for (let i = 0; i < stacks; i++) {
+        const a = (i * tau) / 4 + time * 4;
+        f.star(along(bombPos, a, 0.65), 0.38, sun);
+      }
+      break;
+    }
   }
-  if (enemy && z.kind !== 'shrine') f.ink.band(p, r + 0.05, 0.055, 0xff7357, 0.9 * alpha);
+  if (enemy && z.kind !== 'shrine' && z.kind !== 'droppedAxe')
+    f.ink.band(p, r + 0.05, 0.055, 0xff7357, 0.9 * alpha);
 }
 
 export function fields(
@@ -247,7 +309,11 @@ export function fields(
 ) {
   const time = now / HZ;
   for (const z of game.zones) {
-    if (z.kind === 'assassinRing' && z.fromId !== player.id) continue;
+    if ((z.kind === 'assassinRing' || z.kind === 'droppedAxe') && z.fromId !== player.id) continue;
+    if (z.targetId >= 0 && (z.kind === 'explosiveBomb' || z.kind === 'timeBomb')) {
+      const host = game.get(z.targetId);
+      if (host && !game.visible(player.team, host)) continue;
+    }
     const enemy = z.team !== player.team;
     if (
       !inView(world(z), z.radius / 100 + 2) ||
@@ -309,6 +375,10 @@ export function enchant(f: Radiance, u: Unit, p: Vec, now: number, rotation: num
     }
   }
   if (u.invis) slash(f, center, time * 4, 1.26, 3.64, 0.19, purple, 0.64, 0.93);
+  else if (u.kind === 'hero' && brushAt(u) >= 0) {
+    const revealed = now < u.brushRevealUntil;
+    f.ink.band(p, 1.32, 0.14, revealed ? sun : mint, revealed ? 0.5 : 0.72, 0);
+  }
   if (u.frost || u.root) {
     for (let i = 0; i < 6; i++) {
       const a = (i * tau) / 6 + u.id;
@@ -348,6 +418,35 @@ export function enchant(f: Radiance, u: Unit, p: Vec, now: number, rotation: num
       const t = (time * 1.21 + noise(i)) % 1;
       f.star(along(p, i * 2.4 + time, 1, 0, t * 1.7), 0.21, c, Math.sin(Math.PI * t));
     }
+  }
+  if (u.brittle > 0) {
+    for (let i = 0; i < 4; i++) {
+      const a = (i * tau) / 4 + time * 2.5;
+      const root = along(up(p, 1.9), a, 0.65);
+      f.crystal(root, along(root, a, 0.22, 0, 0.35), 0.14, 0x7c2008, 0xff7c18, sun, 0.92);
+    }
+  }
+  if (u.unstoppable > 0) {
+    slash(f, up(p, 0.8), time * 6, 1.48, 4.6, 0.22, scarlet, 0.92, 0.28);
+    f.ink.band(p, 1.55, 0.08, sun, 0.88);
+  }
+  if (u.chronoUntil > now) {
+    sigil(f, p, 1.5, -time * 1.2, sun, 0.86, 6);
+    wings(f, up(p, 1.65), -Math.PI / 2, 1.15, Math.sin(time * 5) * 0.2, sun, 0.9);
+  }
+  if (u.wBreathTicks > 0) {
+    const dir = Math.atan2(u.wBreathDz, u.wBreathDx);
+    for (let j = -2; j <= 2; j++) {
+      const a = dir + j * 0.22;
+      const s = up(p, 1.1);
+      const end = along(s, a, 4.6);
+      f.light.line(s, end, 0.36, 0xff7018, 0.68, 0.92, 0.25);
+      f.ink.line(s, end, 0.18, sun, 0.9, 0.48, 0.4, 0xff4c10);
+    }
+  }
+  if (u.qChargeAt >= 0 || u.rBarrageShots > 0) {
+    sigil(f, p, u.rBarrageShots > 0 ? 2.1 : 1.4, time * 2.5, ice, 0.92, 8);
+    f.star(up(p, 1.85), 0.72, ice, 0.95, time * 7);
   }
   if (u.blueBuff || u.redBuff || u.baronBuff || u.elderBuff) {
     const orbit = (r: number, color: number, angle: number) => {

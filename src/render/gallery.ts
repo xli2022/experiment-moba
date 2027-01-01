@@ -12,6 +12,11 @@ const portraitHeight: Record<HeroId, number> = {
   azura: 5.25,
   masamune: 4.68,
   efrigid: 5.62,
+  connie: 4.55,
+  leif: 4.65,
+  yan: 4.95,
+  hogan: 4.95,
+  bolton: 5.45,
 };
 
 export class Gallery {
@@ -36,6 +41,7 @@ export class Gallery {
       // Keep the sword tip and orbiting crystals clear of the top of the gallery.
       if (id === 'lancelot') actor.root.scale.setScalar(0.95);
       if (id === 'efrigid') actor.root.scale.setScalar(0.93);
+      if (id === 'bolton') actor.root.scale.setScalar(0.95);
       actor.mixer.update(0.6);
       actor.root.visible = false;
     }

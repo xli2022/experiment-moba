@@ -167,6 +167,14 @@ p {
   background-image: url(/abilities-extra.png);
   background-size: 400% 300%;
 }
+.ability.more:before {
+  background-image: url(/abilities-more.jpg);
+  background-size: 400% 300%;
+}
+.ability.storm:before {
+  background-image: url(/abilities-storm.jpg);
+  background-size: 400% 200%;
+}
 .ability:hover {
   transform: translateY(-3px);
   box-shadow:

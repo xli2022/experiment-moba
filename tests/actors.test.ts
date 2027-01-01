@@ -68,6 +68,21 @@ it.each(heroIds)('fits the detailed %s body only to the lobby rig', async (id) =
   for (const part of detail) fitted.expandByObject(part, true);
   expect(fitted.min.distanceTo(pose.min)).toBeLessThan(0.05);
   expect(fitted.max.distanceTo(pose.max)).toBeLessThan(0.05);
+  if (id === 'yan') {
+    const skirt = detail.find((p) => p.name === 'Yan_Skirt')!;
+    const joints = skirt.geometry.attributes.skinIndex.array;
+    const weights = skirt.geometry.attributes.skinWeight.array;
+    const legBones = new Set(
+      body.skeleton.bones
+        .map((b, idx) => (b.name.startsWith('UpperLeg') ? idx : -1))
+        .filter((idx) => idx >= 0),
+    );
+    let legVerts = 0;
+    for (let i = 0; i < weights.length; i += 4) {
+      if (weights[i] > 0.25 && legBones.has(joints[i])) legVerts++;
+    }
+    expect(legVerts).toBe(0);
+  }
 
   const battle = new Actor(id, true);
   const inGame = battle.root.getObjectByName(bodyName) as T.SkinnedMesh;

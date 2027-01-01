@@ -10,6 +10,11 @@ const themes: Record<HeroId, [number, number]> = {
   azura: [0xff91cf, 0xc79dff],
   masamune: [0xff6641, 0xffbb51],
   efrigid: [0x72dcff, 0xe0ffff],
+  connie: [0x6af098, 0xffd268],
+  leif: [0xff7838, 0xffd456],
+  yan: [0xc378ff, 0xffd978],
+  hogan: [0xff5838, 0x76d8ff],
+  bolton: [0x38d8ff, 0xd8f8ff],
 };
 export function attunement() {
   const root = new T.Group();

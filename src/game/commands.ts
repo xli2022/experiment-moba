@@ -1,5 +1,5 @@
 import { gear, SLOTS } from './items';
-import { heroIds, type HeroId } from './heroes';
+import { heroes, heroIds, type HeroId } from './heroes';
 import { LIMIT } from './map';
 
 export const HZ = 20;
@@ -29,18 +29,42 @@ export function lineup(): Seat[] {
   return botNames.map((name, i) => ({ name, hero: heroIds[i % heroIds.length], bot: true }));
 }
 
-// Leave human picks alone. Keep bots on their usual hero where possible,
-// then fill any gaps in the team with heroes nobody has taken yet.
+// Leave human picks alone. Keep bots on their usual hero and role where possible,
+// then fill any gaps in the team with unused roles and heroes.
 export function fillBots(seats: Seat[]) {
   for (const start of [0, 5]) {
     const team = seats.slice(start, start + 5);
-    const available = new Set(heroIds);
-    for (const seat of team) if (!seat.bot) available.delete(seat.hero);
-    const gaps = team.filter((seat) => seat.bot && !available.delete(seat.hero));
-    const choices = [...available];
-    gaps.forEach((seat, i) => {
-      seat.hero = choices[i] ?? seat.hero;
-    });
+    const takenHeroes = new Set<HeroId>();
+    const takenRoles = new Set<string>();
+    for (const seat of team) {
+      if (!seat.bot) {
+        takenHeroes.add(seat.hero);
+        takenRoles.add(heroes[seat.hero].kit);
+      }
+    }
+    const gaps: Seat[] = [];
+    for (const seat of team) {
+      if (!seat.bot) continue;
+      const role = heroes[seat.hero].kit;
+      if (takenHeroes.has(seat.hero) || takenRoles.has(role)) {
+        gaps.push(seat);
+      } else {
+        takenHeroes.add(seat.hero);
+        takenRoles.add(role);
+      }
+    }
+    // Prefer this side's default 5-hero pool first so Team 0 stays classic and Team 1 stays new roster.
+    const pool = [...heroIds.slice(start, start + 5), ...heroIds.slice(5 - start, 10 - start)];
+    for (const seat of gaps) {
+      const pick =
+        pool.find((id) => !takenHeroes.has(id) && !takenRoles.has(heroes[id].kit)) ??
+        pool.find((id) => !takenHeroes.has(id));
+      if (pick) {
+        seat.hero = pick;
+        takenHeroes.add(pick);
+        takenRoles.add(heroes[pick].kit);
+      }
+    }
   }
 }
 

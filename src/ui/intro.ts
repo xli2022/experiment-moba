@@ -1,5 +1,4 @@
 import { el } from './common';
-import { icon } from './icons';
 import { muted } from './sound';
 
 // Opening playback is independent of the GLB downloads. A missing or unsupported
@@ -8,7 +7,6 @@ export function playIntro() {
   const layer = el('#intro');
   const video = el<HTMLVideoElement>('#intro video');
   const play = el<HTMLButtonElement>('#startIntro');
-  const sound = el<HTMLButtonElement>('#introSound');
 
   return new Promise<void>((resolve) => {
     const events = new AbortController();
@@ -24,11 +22,6 @@ export function playIntro() {
       layer.remove();
       resolve();
     }
-    function setMuted(value: boolean) {
-      video.muted = value;
-      sound.innerHTML = icon(value ? 'mute' : 'sound');
-      sound.setAttribute('aria-label', value ? 'Unmute intro' : 'Mute intro');
-    }
     // Give a stalled download a way out even without user input.
     function watch() {
       clearTimeout(timer);
@@ -43,7 +36,7 @@ export function playIntro() {
         if (!(error instanceof DOMException) || error.name !== 'NotAllowedError') {
           finish();
         } else if (!video.muted) {
-          setMuted(true);
+          video.muted = true;
           void start();
         } else {
           play.hidden = false;
@@ -51,18 +44,10 @@ export function playIntro() {
       }
     }
     el('#skipIntro').addEventListener('click', finish, opts);
-    sound.addEventListener(
-      'click',
-      () => {
-        setMuted(!video.muted);
-        if (video.paused) void start();
-      },
-      opts,
-    );
     play.addEventListener(
       'click',
       () => {
-        setMuted(muted);
+        video.muted = muted;
         void start();
       },
       opts,
@@ -82,7 +67,7 @@ export function playIntro() {
     video.addEventListener('timeupdate', watch, opts);
     if (video.error) return finish();
     watch();
-    setMuted(muted);
+    video.muted = muted;
     void start();
   });
 }

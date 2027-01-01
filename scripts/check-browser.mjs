@@ -135,7 +135,8 @@ async function solo() {
       };
     });
     await snap(page, 'intro');
-    await page.click('#introSound');
+    assert.equal(await page.locator('#introSound').count(), 0, 'intro has no mute button');
+    await page.click('#intro');
     await page.waitForSelector('#intro', { state: 'detached' });
     await page.waitForSelector('#loader', { state: 'hidden' });
     assert.equal(await page.title(), 'Pridefall');
@@ -163,7 +164,7 @@ async function solo() {
         },
         { releases: clips, sampleRate: rate },
       );
-    assert.equal(await audible(releases, sampleRate), 20);
+    assert.equal(await audible(releases, sampleRate), releases.length);
     await page.keyboard.press('ArrowRight');
     await hear('azura', 'select');
     const voices = Object.values(voiceRegions).flatMap(Object.values);
@@ -191,25 +192,52 @@ async function solo() {
           return { x: x + width / 2, y: y + height / 2 };
         }),
       );
-      assert.equal(positions.length, 5);
-      assert(
-        positions.every(
-          (p, i) =>
-            p.y > page.viewportSize().height * 0.78 &&
-            Math.abs(p.y - positions[0].y) < 1 &&
-            (i === 0 || p.x > positions[i - 1].x),
-        ),
-      );
+      const { width, height } = page.viewportSize();
+      assert.equal(positions.length, 10);
+      if (width < 600) {
+        const rows = [positions.slice(0, 5), positions.slice(5, 10)];
+        assert(rows[1][0].y > rows[0][0].y + 20);
+        for (const row of rows) {
+          assert(
+            row.every(
+              (p, i) =>
+                p.y > height * 0.72 &&
+                Math.abs(p.y - row[0].y) < 1 &&
+                (i === 0 || p.x > row[i - 1].x),
+            ),
+          );
+        }
+      } else {
+        assert(
+          positions.every(
+            (p, i) =>
+              p.y > height * 0.78 &&
+              Math.abs(p.y - positions[0].y) < 1 &&
+              (i === 0 || p.x > positions[i - 1].x),
+          ),
+        );
+      }
       assert.equal(await page.locator('footer .actions button').count(), 2);
     };
     await checkRoster();
     const portraits = await page
       .locator('[data-hero] img')
       .evaluateAll((images) => images.map((img) => img.src));
-    assert.equal(new Set(portraits).size, 5);
+    assert.equal(new Set(portraits).size, 10);
     assert(portraits.every((url) => url.endsWith('.webp') && !url.startsWith('data:')));
     const skills = new Set();
-    for (const name of ['Lancelot', 'Azura', 'Masamune', 'Efrigid', 'Fee']) {
+    for (const name of [
+      'Lancelot',
+      'Azura',
+      'Masamune',
+      'Efrigid',
+      'Connie',
+      'Leif',
+      'Yan',
+      'Hogan',
+      'Bolton',
+      'Fee',
+    ]) {
       const id = name.toLowerCase();
       await page.click('[data-hero=' + id + ']');
       await hear(id, 'select');
@@ -235,10 +263,22 @@ async function solo() {
         assert.deepEqual(clips, [], 'unexpected lobby sound for ' + label);
         skills.add(label);
       }
+      const passiveTip = await page.locator('#heroInfo .heroTrait').evaluate((b) => {
+        b.focus();
+        const text = document.querySelector('#tip')?.textContent ?? '';
+        b.blur();
+        return text;
+      });
+      assert(
+        !/\b(Ashe|Garen|Seraphine|Akali|Lissandra|Tristana|Ornn|Zilean|Olaf|Xerath|LoL)\b/i.test(
+          passiveTip,
+        ),
+        'passive tip mentions a League hero: ' + passiveTip,
+      );
       await page.waitForFunction((hero) => window.detailedHero === hero, id);
       await snap(page, id === 'fee' ? 'select' : id);
     }
-    assert.equal(skills.size, 20);
+    assert.equal(skills.size, 40);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.click('[data-hero=masamune]');
     await page.waitForFunction(() => window.detailedHero === 'masamune');
@@ -252,7 +292,7 @@ async function solo() {
     await page.click('[data-hero=fee]');
     await page.waitForFunction(() => window.detailedHero === 'fee');
     console.log(
-      'five detailed heroes, portraits, twenty silent skill descriptions and mobile selector passed',
+      'ten detailed heroes, portraits, forty silent skill descriptions and mobile selector passed',
     );
     await page.click('[data-do=play]');
     await page.waitForSelector('.hud');
@@ -262,7 +302,8 @@ async function solo() {
     const team = await page
       .locator('.teamBar img, .identity img')
       .evaluateAll((imgs) => imgs.map((img) => img.src));
-    assert.deepEqual(new Set(team), new Set(portraits));
+    assert.equal(new Set(team).size, 5);
+    assert(team.every((src) => portraits.includes(src)));
     await page.keyboard.press('p');
     await page.waitForSelector('.store');
     await music(0);
@@ -274,6 +315,12 @@ async function solo() {
     await page.keyboard.press('Space');
     assert(await page.locator('.shopTabs [data-tab=starter].active:focus').count());
     await page.click('[data-tab=recommended]');
+    assert(
+      !/\b(Ashe|Garen|Seraphine|Akali|Lissandra|Tristana|Ornn|Zilean|Olaf|Xerath|LoL)\b/i.test(
+        (await page.locator('.catalog').textContent()) ?? '',
+      ),
+      'shop recommended shelf mentions a League hero',
+    );
     const beforeTrade = await page.locator('#time').textContent();
     await page.click('[data-trade=buy]');
     await page.waitForSelector('[data-slot="0"]');
@@ -456,6 +503,18 @@ async function multiplayer(mode) {
       const rows = await page.locator('#board .stat:not(.heading)').count();
       assert.equal(rows, 10);
       assert.equal(await page.locator('#board .stat img').count(), 10);
+      const titles = await page
+        .locator('#board .stat img')
+        .evaluateAll((imgs) => imgs.map((img) => img.title));
+      assert(
+        titles.every(
+          (t) =>
+            !/\b(Ashe|Garen|Seraphine|Akali|Lissandra|Tristana|Ornn|Zilean|Olaf|Xerath|LoL)\b/i.test(
+              t,
+            ),
+        ),
+        'scoreboard portrait title mentions a League hero: ' + titles.join(', '),
+      );
       await page.waitForSelector('.stat:has-text("Ranger") .loadout .itemArt');
       if (page === guest) await snap(page, 'scores');
       await page.keyboard.up('Tab');

@@ -114,7 +114,6 @@ export class BattleView {
     .crossVectors(new T.Vector3(0, 1, 0), this.lightDirection)
     .normalize();
   private lightUp = new T.Vector3().crossVectors(this.lightDirection, this.lightRight);
-  private occupied: { x: number; y: number; w: number }[] = [];
   private circles = [self, ally, enemy].map((color, i) => {
     return new T.Mesh(
       new T.RingGeometry(i === 0 ? 0.98 : 0.85, i === 0 ? 1.045 : 0.9, 64),
@@ -279,7 +278,10 @@ export class BattleView {
     return {
       root,
       actor,
-      trail: actor && u.hero === 'masamune' ? new DashTrail() : undefined,
+      trail:
+        actor && (u.hero === 'masamune' || u.hero === 'connie' || u.hero === 'leif')
+          ? new DashTrail()
+          : undefined,
       shadow,
       prev: point(u),
       attack: -100,
@@ -507,21 +509,7 @@ export class BattleView {
                 : 78) * size,
       h = (neutral ? (isEpic ? 8 : isLargeM ? 5 : 3) : u.kind === 'minion' ? 3 : 6) * size;
     const left = Math.floor(x - w * 0.5);
-    let top = Math.floor(y);
-    if (hero) {
-      for (const box of this.occupied) {
-        if (Math.abs(x - box.x) < (w + box.w) / 2 + 14 && Math.abs(top - box.y) < 33)
-          top = box.y - 34;
-      }
-      this.occupied.push({ x, y: top, w });
-      this.occupied.sort((a, b) => b.y - a.y);
-    } else if (
-      u.kind === 'minion' &&
-      this.occupied.some(
-        (box) => Math.abs(x - box.x) < (w + box.w) / 2 + 10 && Math.abs(top - box.y) < 24,
-      )
-    )
-      return;
+    const top = Math.floor(y);
 
     const hasRes = hero && heroes[u.hero].resource !== 'none';
     ctx.fillStyle = '#030e19';
@@ -604,19 +592,21 @@ export class BattleView {
 
       const statusText = u.stasis
         ? 'Stasis'
-        : u.stun
-          ? 'Stunned'
-          : u.charm
-            ? 'Charmed'
-            : u.root
-              ? 'Rooted'
-              : u.silence
-                ? 'Silenced'
-                : u.recall
-                  ? 'Recalling'
-                  : u.invis
-                    ? 'Invisible'
-                    : u.name;
+        : u.unstoppable
+          ? 'Unstoppable'
+          : u.stun
+            ? 'Stunned'
+            : u.charm
+              ? 'Charmed'
+              : u.root
+                ? 'Rooted'
+                : u.silence
+                  ? 'Silenced'
+                  : u.recall
+                    ? 'Recalling'
+                    : u.invis
+                      ? 'Invisible'
+                      : u.name;
       this.text(
         statusText,
         x,
@@ -670,14 +660,27 @@ export class BattleView {
     const tint = p.canCast(this.aim, this.game.tick) ? '#80fff1' : '#ff7760';
     if (shape === 'self' && p.isRecastReady(this.aim, this.game.tick)) return;
     const hawk = p.hero === 'fee' && this.aim === 2;
-    const maxR = s.range >= 9000 ? 2200 : s.range;
+    const rawRange =
+      p.hero === 'connie' && (this.aim === 2 || this.aim === 3)
+        ? p.effectiveRange
+        : p.hero === 'bolton' && this.aim === 0 && p.qChargeAt >= 0
+          ? p.boltonQRange(this.game.tick)
+          : s.range;
+    const maxR = rawRange >= 9000 ? 2200 : rawRange;
+    const dashR = p.hero === 'masamune' && this.aim === 3 ? MASAMUNE_R2_RANGE : maxR;
+    const leifE = p.hero === 'leif' && this.aim === 2;
     const to =
       shape === 'dash'
-        ? clearTrees(towards(p, this.cursor, MASAMUNE_R2_RANGE, true))
+        ? leifE
+          ? towards(p, this.cursor, dashR, true)
+          : clearTrees(
+              towards(p, this.cursor, dashR, p.hero === 'masamune' && this.aim === 3),
+              p.team,
+            )
         : hawk
           ? this.cursor
           : towards(p, this.cursor, maxR, shape === 'line' || shape === 'cone');
-    if (shape === 'target' || shape === 'circle') this.ring(p, s.range / 100, tint + 'a8');
+    if (shape === 'target' || shape === 'circle') this.ring(p, maxR / 100, tint + 'a8');
     if (hawk) {
       const end = this.project(to);
       this.line(from.x, from.y, end.x, end.y, 1.5, tint);
@@ -689,12 +692,19 @@ export class BattleView {
     if (!u.casting) return;
     const { index, a, b, targetId } = u.casting;
     const skill = heroes[u.hero].skills[index];
-    const t = sat((now - u.attackAt) / Math.max(1, Math.round(skill.castMs / STEP)));
+    const castMs = u.casting.castMs ?? skill.castMs;
+    const t = sat((now - u.attackAt) / Math.max(1, Math.round(castMs / STEP)));
     const color = u.team !== this.player.team ? '#ff806a' : '#94f9ff';
     const target = this.seen.has(targetId) ? this.game.get(targetId) : undefined;
     const to = target ?? b;
     const hawk = u.hero === 'fee' && index === 2;
-    const end = skill.shape === 'line' && !hawk ? towards(a, to, Math.min(1400, skill.range)) : to;
+    const leifE = u.hero === 'leif' && index === 2;
+    const end =
+      skill.shape === 'line' && !hawk
+        ? towards(a, to, Math.min(1450, u.casting.range ?? skill.range))
+        : leifE
+          ? towards(a, to, skill.range, true)
+          : to;
     this.ctx.globalAlpha = u === this.player ? 1 : u.team === this.player.team ? 0.54 : 0.86;
     guide(
       this.ctx,
@@ -967,8 +977,9 @@ export class BattleView {
     }
     this.preview();
     this.combatText(now);
-    this.occupied = [];
-    for (const u of this.game.units) this.label(u, now);
+    for (const u of this.game.units) if (u.kind !== 'hero') this.label(u, now);
+    for (const u of this.game.heroes) if (u !== p) this.label(u, now);
+    this.label(p, now);
     this.chart.draw(
       this.mini,
       this.game,

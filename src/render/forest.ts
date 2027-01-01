@@ -276,8 +276,72 @@ function lily() {
   return b;
 }
 
-type Form = 'fir' | 'rowan' | 'oak' | 'stone' | 'fern' | 'reeds' | 'flowers' | 'lily';
+function crag(r: Random) {
+  const b = new Sculpt();
+  const base: Point3[] = [],
+    mid: Point3[] = [],
+    ledge: Point3[] = [],
+    cap: Point3[] = [];
+  const n = 9;
+  for (let i = 0; i < n; i++) {
+    const a = (i * tau) / n;
+    const h = 1.05 + r() * 0.42 + 0.16 * Math.cos(a * 2);
+    const rad = 0.88 + r() * 0.18;
+    base.push(polar(a - 0.04, rad * 1.12, -0.18));
+    mid.push(polar(a, rad * 0.96, h * 0.48));
+    ledge.push(polar(a + 0.05, rad * 0.78, h * 0.86));
+    cap.push(polar(a + 0.08, rad * 0.46, h));
+  }
+  const crown: Point3 = [0.06, 1.24, -0.04];
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const dark = i % 2 ? '#596b73' : '#65787d';
+    const lightRock = i % 2 ? '#78898d' : '#859696';
+    const moss = i % 3 ? '#5f9a4c' : '#7cb451';
+    b.triangle(dark, base[i], base[j], mid[i], 0.25, 0.3, 0.78);
+    b.triangle(dark, base[j], mid[j], mid[i], 0.3, 0.82, 0.78);
+    b.triangle(lightRock, mid[i], mid[j], ledge[i], 0.76, 0.85, 1.08);
+    b.triangle(lightRock, mid[j], ledge[j], ledge[i], 0.85, 1.12, 1.08);
+    b.triangle(moss, ledge[i], ledge[j], cap[i], 0.85, 0.95, 1.18);
+    b.triangle(moss, ledge[j], cap[j], cap[i], 0.95, 1.22, 1.18);
+    b.triangle(i % 2 ? '#7eb64f' : '#629d4b', cap[i], cap[j], crown, 1.02, 1.14, 1.28);
+  }
+  return b;
+}
+
+// Tall swaying Summoner's Rift meadow brush blades (shoulder-height emerald-gold tufts).
+function brushTuft(r: Random) {
+  const b = new Sculpt();
+  const count = 16;
+  for (let i = 0; i < count; i++) {
+    const a = i * 2.399 + r() * 0.2;
+    const off = 0.08 + r() * 0.38;
+    const h = 1.05 + r() * 0.58;
+    const lean = 0.36 + r() * 0.42;
+    const ox = Math.sin(a) * off,
+      oz = Math.cos(a) * off;
+    const w = 0.16 + r() * 0.08;
+    const px = Math.cos(a) * w,
+      pz = -Math.sin(a) * w;
+    const rootL: Point3 = [ox - px, -0.02, oz - pz];
+    const rootR: Point3 = [ox + px, -0.02, oz + pz];
+    const midL: Point3 = [ox + Math.sin(a) * lean * 0.48 - px * 0.65, h * 0.56, oz + Math.cos(a) * lean * 0.48 - pz * 0.65];
+    const midR: Point3 = [ox + Math.sin(a) * lean * 0.48 + px * 0.65, h * 0.56, oz + Math.cos(a) * lean * 0.48 + pz * 0.65];
+    const tip: Point3 = [ox + Math.sin(a) * lean, h, oz + Math.cos(a) * lean];
+    const col = i % 3 === 0 ? '#559c44' : i % 3 === 1 ? '#72b846' : '#3d8649';
+    b.triangle(col, rootL, rootR, midL, 0.28, 0.34, 0.94);
+    b.triangle(col, rootR, midR, midL, 0.34, 0.98, 0.94);
+    b.triangle(col, midL, midR, tip, 0.92, 1.02, 1.54);
+    b.triangle(col, rootR, rootL, midL, 0.22, 0.28, 0.78);
+    b.triangle(col, midR, rootR, midL, 0.88, 0.28, 0.78);
+    b.triangle(col, midR, midL, tip, 0.78, 0.88, 1.42);
+  }
+  return b;
+}
+
+type Form = 'fir' | 'rowan' | 'oak' | 'stone' | 'crag' | 'fern' | 'reeds' | 'flowers' | 'lily' | 'brush';
 const isTree = (form: Form) => form === 'fir' || form === 'oak' || form === 'rowan';
+const castsShadow = (form: Form) => isTree(form) || form === 'stone' || form === 'crag';
 interface Cluster {
   form: Form;
   parts: [T.Matrix4, T.Color][];
@@ -304,11 +368,13 @@ export class Scenery {
       fir: shape(fir(r), 0.012),
       rowan: shape(rowan(r), 0.018),
       stone: shape(rock(r)),
+      crag: shape(crag(r)),
       fern: shape(fern(r), 0.039),
       reeds: shape(fern(r, true), 0.044),
       flowers: shape(flowers(r), 0.059),
       lily: shape(lily()),
       oak: shape(oak(r), 0.012),
+      brush: shape(brushTuft(r), 0.052),
     };
   }
   place(
@@ -340,7 +406,7 @@ export class Scenery {
         mesh.setMatrixAt(i, matrix);
         mesh.setColorAt(i, color);
       });
-      mesh.castShadow = isTree(form) || form === 'stone';
+      mesh.castShadow = castsShadow(form);
       if (isTree(form)) mesh.customDepthMaterial = depth;
       mesh.receiveShadow = true;
       mesh.computeBoundingSphere();

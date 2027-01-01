@@ -16,6 +16,14 @@ const story: Record<HeroId, string> = {
     'Vanish in smoke, mark your prey with a shuriken and dash through them for the finishing blow.',
   efrigid:
     'Carve a path through the fight with claws of ice and trap your foes in a sudden blizzard.',
+  connie:
+    'Leap into the fray, plant an explosive charge on foes or turrets and blast challengers back with your cannon.',
+  leif: 'Forge gear anywhere, raise a pillar of magma to slam into and headbutt a fiery ram through the enemy line.',
+  yan: 'Link double Time Bombs with Rewind, bend ally and enemy speed and save a fallen hero with Chronoshift.',
+  hogan:
+    'Retrieve your thrown axe to run down prey, cleave with true damage and charge Unstoppable through any crowd control.',
+  bolton:
+    'Charge piercing beams of lightning, blast enemies from afar and rain down arcane barrages across the battlefield.',
 };
 const art = (name: string) =>
   `<img class="actionArt" alt="" src="${import.meta.env.BASE_URL}${name}.svg">`;

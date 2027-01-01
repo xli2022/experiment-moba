@@ -15,14 +15,24 @@ export const abilities = {
   azura: ['note', 'lotus', 'beat', 'encore'],
   masamune: ['knives', 'shroud', 'star', 'dash'],
   efrigid: ['shard', 'ring', 'claw', 'tomb'],
+  connie: ['focus', 'dash', 'star', 'arrow'],
+  leif: ['claw', 'shroud', 'whirl', 'tomb'],
+  yan: ['note', 'blink', 'lotus', 'summon'],
+  hogan: ['star', 'guard', 'justice', 'execute'],
+  bolton: ['charge', 'rise', 'shard', 'arrow'],
 } as const satisfies Record<HeroId, readonly [SoundId, SoundId, SoundId, SoundId]>;
-const attacks = {
+const attacks: Record<HeroId, SoundId> = {
   fee: 'bow',
   lancelot: 'steel',
   azura: 'spark',
   masamune: 'slice',
   efrigid: 'icicle',
-} as const;
+  connie: 'bow',
+  leif: 'steel',
+  yan: 'spark',
+  hogan: 'slice',
+  bolton: 'icicle',
+};
 export type PlaySound = (
   id: SoundId,
   gain: number,
@@ -32,7 +42,15 @@ export type PlaySound = (
 ) => void;
 
 function release(g: Game, e: Animation, hero: HeroId): SoundId {
-  if (e.landing) return 'flower';
+  if (e.landing) {
+    if (hero === 'azura') return 'flower';
+    if (hero === 'bolton') return 'smite';
+    if (hero === 'connie') return e.value === 1 ? 'hit' : 'sunder';
+    if (hero === 'leif') return 'sunder';
+    if (hero === 'yan') return 'flower';
+  }
+  if (hero === 'bolton' && e.value === 0 && !e.primaryCast) return 'smite';
+  if (hero === 'bolton' && e.value === 3 && !e.primaryCast) return 'charge';
   if (hero === 'masamune') {
     if (e.value === 2 && e.to !== e.from) return 'return';
     if (e.value === 3 && !g.get(e.from)?.r2Until) return 'execute';
@@ -82,7 +100,7 @@ export class CombatSound {
     for (const u of g.heroes) {
       if (u.attackAt !== g.tick || u.casting?.index !== 3 || !g.visible(player.team, u)) continue;
       const id =
-        u.hero === 'lancelot'
+        u.hero === 'lancelot' || u.hero === 'leif'
           ? 'charge'
           : u.hero === 'efrigid'
             ? 'freeze'
@@ -99,7 +117,8 @@ export class CombatSound {
       const pitch = 1 + 0.035 * Math.sin(g.tick * 2.37 + e.from * 6.34);
       if (e.kind === 'cast' && e.hero) {
         const at =
-          e.landing || (e.value === 3 && (e.hero === 'lancelot' || e.hero === 'efrigid'))
+          (e.landing && !(e.hero === 'leif' && e.value === 3)) ||
+          (e.value === 3 && (e.hero === 'lancelot' || e.hero === 'efrigid'))
             ? e.b
             : e.a;
         const id = release(g, e, e.hero);

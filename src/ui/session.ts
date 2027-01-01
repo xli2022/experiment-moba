@@ -5,7 +5,7 @@ import { gear, SLOTS, recommended, purchase } from '../game/items';
 import { Shop, itemIcon } from './shop';
 import { heroes, keys, LEVEL_CAP } from '../game/heroes';
 import { heroArt } from '../render/heroArt';
-import { clamp, pt, mapName, laneNames, MAP_SPAN, LIMIT } from '../game/map';
+import { clamp, pt, mapName, laneNames, MAP_SPAN, LIMIT, brushAt } from '../game/map';
 import type { Lockstep } from '../net/lockstep';
 import type { BattleView } from '../render/battle';
 import {
@@ -173,15 +173,19 @@ export class Session {
       notice('You need a skill point');
       return;
     }
+    if (p.cooldowns[index]) return;
     if (p.hero === 'fee' && index === 0 && p.focusStacks < 4) {
       notice('Requires 4 Focus stacks from basic attacks');
+      return;
+    }
+    if (p.hero === 'yan' && index === 1 && p.cooldowns[0] <= 0 && p.cooldowns[2] <= 0) {
+      notice('Requires Time Bomb or Time Warp on cooldown');
       return;
     }
     if (h.skills[index].maxCharges && p.ranks[index] > 0 && p.eCharges <= 0) {
       notice('Hawkshot is recharging');
       return;
     }
-    if (p.cooldowns[index]) return;
     if (h.resource !== 'none' && p.mana < p.skillCost(index)) {
       notice(h.resource === 'energy' ? 'Not enough Energy' : 'Not enough Mana');
       return;
@@ -481,7 +485,7 @@ export class Session {
     if (!visible) return;
     const row = (u: Unit) => {
       const bounty = shutdown(u.spree);
-      return `<div class="stat ${u === this.hero ? 'mine' : ''}"><span><img src="${heroArt[u.hero].portrait}" alt="${heroes[u.hero].name}" title="${heroes[u.hero].name} (${heroes[u.hero].lolChampion})">${u.name} ${u.bot ? '<small>AI</small>' : ''}${bounty ? `<small class="bounty">+${bounty}g</small>` : ''}</span><b>${u.level}</b><b>${u.kills} / ${u.deaths} / ${u.assists}</b><b>${u.cs}</b><b>${u.earned}</b><span class="loadout">${u.items.map(itemIcon).join('')}</span></div>`;
+      return `<div class="stat ${u === this.hero ? 'mine' : ''}"><span><img src="${heroArt[u.hero].portrait}" alt="${heroes[u.hero].name}" title="${heroes[u.hero].name}">${u.name} ${u.bot ? '<small>AI</small>' : ''}${bounty ? `<small class="bounty">+${bounty}g</small>` : ''}</span><b>${u.level}</b><b>${u.kills} / ${u.deaths} / ${u.assists}</b><b>${u.cs}</b><b>${u.earned}</b><span class="loadout">${u.items.map(itemIcon).join('')}</span></div>`;
     };
     board.innerHTML = [0, 1]
       .map(
@@ -631,10 +635,37 @@ export class Session {
               ? p.qEmpower > 0
                 ? 'Strike Ready'
                 : ''
-              : p.clawId >= 0
-                ? 'E2 Blink'
-                : '';
+              : p.hero === 'efrigid'
+                ? p.clawId >= 0
+                  ? 'E2 Blink'
+                  : ''
+                : p.hero === 'connie'
+                  ? `Range ${p.effectiveRange}`
+                  : p.hero === 'leif'
+                    ? p.ramId >= 0 && !p.ramRedirected
+                      ? 'R2 Ram'
+                      : p.canForge && !p.inBase
+                        ? 'Forge Ready'
+                        : ''
+                    : p.hero === 'yan'
+                      ? p.bottleXp >= 10
+                        ? `Bottle ${Math.floor(p.bottleXp / 10)} XP`
+                        : ''
+                      : p.hero === 'hogan'
+                        ? p.ragTicks > 0
+                          ? 'Ragnarok'
+                          : p.berserkerRatio > 0.05
+                            ? `+${Math.round((50 + ((p.level - 1) * 50) / 17) * p.berserkerRatio)}% Rage`
+                            : ''
+                        : p.rBarrageShots > 0
+                          ? `${p.rBarrageShots} Barrages`
+                          : p.qChargeAt >= 0
+                            ? 'Charging Q'
+                            : p.manaSurgeCd === 0
+                              ? 'Surge Ready'
+                              : '';
     const buffs: string[] = [];
+    if (p.alive && brushAt(p) >= 0) buffs.push(g.tick < p.brushRevealUntil ? 'Brush (Revealed)' : 'In Brush');
     if (p.blueBuff > 0) buffs.push('Blue');
     if (p.redBuff > 0) buffs.push('Red');
     if (p.baronBuff > 0) buffs.push('Baron');
@@ -669,9 +700,11 @@ export class Session {
     }
 
     const next = recommended(p.hero, p.items, p.gold, g.tick, p.lane === 3);
+    const forgeBlocked =
+      p.hero === 'leif' && p.alive && !p.inBase && next >= 0 && gear[next].tier === 'consumable';
     el('.shopOpen').classList.toggle(
       'affordable',
-      p.canShop && next >= 0 && p.gold >= purchase(p.items, next).cost,
+      p.canShop && !forgeBlocked && next >= 0 && p.gold >= purchase(p.items, next).cost,
     );
     for (const u of g.heroes)
       if (u.team === team && u !== p) {
@@ -692,11 +725,20 @@ export class Session {
       b.classList.toggle('aiming', i === this.view.aim || recast);
       const charges = !!h.skills[i].maxCharges && p.ranks[i] > 0;
       const waiting = charges && !p.eCharges;
-      const label = locked ? 'Lv 6' : recast ? keys[i] + '2' : charges ? String(p.eCharges) : '';
-      b.classList.toggle('charges', charges);
+      const barrageActive = p.hero === 'bolton' && i === 3 && p.rBarrageShots > 0;
+      const label = locked
+        ? 'Lv 6'
+        : barrageActive
+          ? String(p.rBarrageShots)
+          : recast
+            ? keys[i] + '2'
+            : charges
+              ? String(p.eCharges)
+              : '';
+      b.classList.toggle('charges', charges || barrageActive);
       cooldown(
         b,
-        recast || locked ? 0 : waiting ? p.eRecharge : n,
+        recast || barrageActive || locked ? 0 : waiting ? p.eRecharge : n,
         waiting ? p.rechargeTicks(i) : p.cooldown(i),
         label,
       );
@@ -709,23 +751,31 @@ export class Session {
         ? 'Respawn in ' + Math.ceil(p.respawn / HZ) + 's'
         : p.recall
           ? 'Recalling  ·  ' + Math.ceil(p.recall / HZ) + 's'
-          : p.stasis
-            ? 'Stasis (Invulnerable)'
-            : p.stun
-              ? 'Stunned'
-              : p.charm
-                ? 'Charmed'
-                : p.root
-                  ? 'Rooted'
-                  : p.silence
-                    ? 'Silenced'
-                    : danger
-                      ? 'Turret Aggro · Leave the red circle'
-                      : p.hold
-                        ? 'Holding fire'
-                        : this.attackMove
-                          ? 'Click to attack-move'
-                          : '';
+          : p.chronoReviveAt > 0
+            ? 'Chronoshift Reviving'
+            : p.stasis
+              ? 'Stasis (Invulnerable)'
+              : p.unstoppable > 0
+                ? 'Unstoppable'
+                : p.stun
+                  ? 'Stunned'
+                  : p.charm
+                    ? 'Charmed'
+                    : p.root
+                      ? 'Rooted'
+                      : p.silence
+                        ? 'Silenced'
+                        : p.rBarrageShots > 0
+                          ? `Rite of the Arcane · ${p.rBarrageShots} left`
+                          : p.qChargeAt >= 0
+                            ? 'Charging Arcanopulse'
+                            : danger
+                              ? 'Turret Aggro · Leave the red circle'
+                              : p.hold
+                                ? 'Holding fire'
+                                : this.attackMove
+                                  ? 'Click to attack-move'
+                                  : '';
     const status = el('#status');
     status.hidden = !message;
     status.classList.toggle('threat', danger);

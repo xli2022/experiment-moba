@@ -90,7 +90,18 @@ export async function checkMobile(browser, url) {
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await page.evaluate(() => document.querySelector('#skipIntro')?.click());
     await page.waitForSelector('#loader', { state: 'hidden' });
-    for (const id of ['fee', 'azura', 'masamune', 'efrigid', 'lancelot']) {
+    for (const id of [
+      'fee',
+      'azura',
+      'masamune',
+      'efrigid',
+      'connie',
+      'leif',
+      'yan',
+      'hogan',
+      'bolton',
+      'lancelot',
+    ]) {
       await page.tap('[data-hero=' + id + ']');
       await page.waitForSelector('#selection[data-current=' + id + ']');
       await checkFrame(page, id, ['seal', 'particles']);

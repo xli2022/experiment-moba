@@ -52,6 +52,7 @@ it.each(heroIds)('renders all four %s abilities without changing the match', (he
   const f = new Radiance();
   for (let index = 0; index < 4; index++) {
     const { g, player, enemy } = duel(hero);
+    if (hero === 'yan' && index === 1) player.cooldowns[0] = 6 * HZ;
     const trail = new DashTrail();
     let active: Animation[] = [];
     let drew = false;
@@ -76,7 +77,7 @@ it.each(heroIds)('renders all four %s abilities without changing the match', (he
       const now = g.tick + 0.5;
       f.begin();
       fields(f, g, player, now, () => true);
-      if (hero === 'masamune') {
+      if (hero === 'masamune' || hero === 'connie' || hero === 'leif') {
         trail.update(player, g.tick, true);
         trail.draw(f, world(player), now);
       }
@@ -90,7 +91,11 @@ it.each(heroIds)('renders all four %s abilities without changing the match', (he
       if (vertices(f) > 0) drew = true;
       expect(g.checksum()).toBe(hash);
     }
-    expect(casts).toEqual(hero === 'azura' && index === 0 ? [false, true] : [false]);
+    const hasLanding =
+      (hero === 'azura' && index === 0) ||
+      (hero === 'connie' && (index === 1 || index === 3)) ||
+      (hero === 'bolton' && index === 1);
+    expect(casts).toEqual(hasLanding ? [false, true] : [false]);
     expect(drew).toBe(true);
     expect(cues.filter((id) => id === abilities[hero][index])).toHaveLength(1);
     expect(spoken).toEqual(['cast']);
@@ -100,10 +105,11 @@ it.each(heroIds)('renders all four %s abilities without changing the match', (he
 });
 
 it.each(heroIds)('uses every %s recording and rotates through that hero’s takes', (hero) => {
-  const assigned = new Set(Object.values(lines[hero]).flat());
+  const heroLines = lines[hero];
+  const assigned = new Set(Object.values(heroLines).flat());
   expect(assigned).toEqual(new Set(Object.values(voiceRegions[hero])));
-  for (const cue of Object.keys(lines[hero]) as VoiceCue[]) {
-    const takes = lines[hero][cue];
+  for (const cue of Object.keys(heroLines) as VoiceCue[]) {
+    const takes = heroLines[cue];
     expect(takes.length).toBeGreaterThan(1);
     const played = takes.map(() => nextLine(hero, cue));
     expect(played).toEqual(takes);
@@ -190,6 +196,14 @@ it('keeps stationary and moving missile geometry finite and clears both meshes o
     'iceShardShatter',
     'glacialClaw',
     'shuriken',
+    'explosiveCharge',
+    'busterShot',
+    'volcanicFissure',
+    'forgeRamIn',
+    'forgeRamOut',
+    'timeBomb',
+    'undertowAxe',
+    'shockingOrb',
   ];
   const f = new Radiance();
   for (const kind of types) {
@@ -222,15 +236,23 @@ it('keeps stationary and moving missile geometry finite and clears both meshes o
   expect(vertices(f)).toBe(0);
 });
 
-it('reserves a separate region for every skill with silence between adjacent sounds', () => {
+it('reserves a separate region for every original skill with silence between adjacent sounds', () => {
+  const originalHeroes = ['fee', 'lancelot', 'azura', 'masamune', 'efrigid'] as const;
   const ids = Object.values(abilities).flat();
-  expect(new Set(ids).size).toBe(20);
+  expect(new Set(originalHeroes.flatMap((h) => abilities[h])).size).toBe(20);
+  expect(new Set(ids).size).toBeGreaterThanOrEqual(20);
   for (const id of ids) expect(regions[id]).toBeDefined();
   let end = 0;
   for (const [start, length] of Object.values(regions)) {
     expect(start).toBeGreaterThan(end);
     expect(length).toBeGreaterThan(0);
     end = start + length;
+  }
+  let voiceEnd = 0;
+  for (const [start, length] of Object.values(voiceRegions).flatMap(Object.values)) {
+    expect(start).toBeGreaterThan(voiceEnd);
+    expect(length).toBeGreaterThan(0);
+    voiceEnd = start + length;
   }
 });
 

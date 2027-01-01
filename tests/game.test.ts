@@ -1,13 +1,19 @@
 import { expect, it } from 'vitest';
 import { Game, FIRST_WAVE_TICK, RECALL } from '../src/game/game';
-import { heroIds } from '../src/game/heroes';
+import { BARON_SPAWN_TICK } from '../src/game/jungle';
+import { heroIds, heroes } from '../src/game/heroes';
 import { ITEM } from '../src/game/items';
 import { solo, fillBots, type Command, HZ } from '../src/game/commands';
 import {
+  baseGates,
   bases,
+  brushes,
+  brushAt,
+  clearTrees,
   findPath,
   fountains,
   groves,
+  inWall,
   lanes,
   length,
   LIMIT,
@@ -15,7 +21,8 @@ import {
   near,
   pt,
   routePoint,
-  segmentHits,
+  wallBlocks,
+  walls,
 } from '../src/game/map';
 
 function step(g: Game, ...commands: Command[]) {
@@ -48,14 +55,15 @@ it('spawns 5v5 Summoner Rift structures and 3 melee + 3 caster waves at 0:30', (
   }
 });
 
-it('fills around each human pick and keeps deliberate duplicates', () => {
+it('fills around each human pick with all 5 distinct roles and keeps deliberate duplicates', () => {
   for (const id of heroIds) {
     const seats = solo(id);
     expect(seats[0].hero).toBe(id);
-    for (const start of [0, 5])
-      expect(new Set(seats.slice(start, start + 5).map((seat) => seat.hero))).toEqual(
-        new Set(heroIds),
-      );
+    for (const start of [0, 5]) {
+      const team = seats.slice(start, start + 5);
+      expect(new Set(team.map((seat) => seat.hero)).size).toBe(5);
+      expect(new Set(team.map((seat) => heroes[seat.hero].kit)).size).toBe(5);
+    }
   }
   const seats = solo('azura');
   seats[1] = { hero: 'azura', bot: false, name: 'Friend' };
@@ -264,6 +272,223 @@ it('implements Efrigid (Lissandra): Q shatter, W root, E blink recast, R self-st
   expect(g.thralls).toHaveLength(1);
 });
 
+it('implements Connie (Tristana): Draw a Bead range growth, Rapid Fire AS, 4-stack E W-reset & Buster Shot knockback', () => {
+  const g = new Game(solo('connie'));
+  for (const h of g.heroes) Object.assign(h, { bot: false, hold: true });
+  const p = g.heroes[0],
+    enemy = g.heroes[5];
+  expect(p.effectiveRange).toBe(550);
+  Object.assign(p, { x: 0, z: 0, level: 11, ranks: [2, 2, 2, 1] });
+  p.rebuild();
+  p.hp = p.max;
+  p.mana = p.maxMana;
+  expect(p.effectiveRange).toBe(620); // 550 + 7 * 10
+  Object.assign(enemy, { x: 400, z: 0, level: 11 });
+  enemy.rebuild();
+  enemy.hp = enemy.max;
+  // Q Rapid Fire grants attack speed steroid
+  const asBefore = p.as;
+  step(g, { type: 'cast', index: 0, x: 0, z: 0 });
+  expect(p.asBuff).toBeGreaterThan(0);
+  expect(p.as).toBeGreaterThan(asBefore);
+  // Put W on cooldown, plant E Explosive Charge and detonate 4 stacks -> resets W cooldown!
+  p.cooldowns[1] = 15 * HZ;
+  step(g, { type: 'cast', index: 2, x: enemy.x, z: enemy.z });
+  run(g, 12);
+  expect(g.zones.some((z) => z.kind === 'explosiveBomb' && z.targetId === enemy.id)).toBe(true);
+  for (let hit = 0; hit < 4; hit++) {
+    Object.assign(p, { winding: enemy.id, releaseAt: g.tick + 1 });
+    run(g, 4);
+  }
+  expect(p.cooldowns[1]).toBe(0);
+  // R Buster Shot knocks enemy back!
+  const xBefore = enemy.x;
+  step(g, { type: 'cast', index: 3, x: enemy.x, z: enemy.z });
+  run(g, 20);
+  expect(enemy.x).toBeGreaterThan(xBefore + 300);
+});
+
+it('implements Leif (Ornn): Living Forge crafting, Q-E pillar knockup, W Brittle proc & R1/R2 Forge Ram redirect', () => {
+  const g = new Game(solo('leif'));
+  for (const h of g.heroes) Object.assign(h, { bot: false, hold: true });
+  const p = g.heroes[0],
+    enemy = g.heroes[5];
+  Object.assign(p, { x: 0, z: 0, level: 6, ranks: [1, 1, 1, 1], gold: 1500, lastHit: -1000 });
+  p.rebuild();
+  p.hp = p.max;
+  p.mana = p.maxMana;
+  // Living Forge: out-of-combat crafting away from base for non-consumables, +10% bonus resists
+  step(g);
+  expect(p.canForge).toBe(true);
+  expect(p.canShop).toBe(true);
+  step(g, { type: 'buy', index: ITEM.HEALTH_POTION });
+  expect(p.items).toHaveLength(0); // Consumables blocked outside fountain
+  step(g, { type: 'buy', index: ITEM.CHAIN_VEST });
+  expect(p.items).toEqual([ITEM.CHAIN_VEST]);
+  expect(p.bonusArmor).toBeGreaterThan(40); // +10% Living Forge bonus
+  // W Bellows Breath grants Unstoppable and applies Brittle; next AA procs Brittle bonus damage!
+  Object.assign(enemy, { x: 240, z: 0, level: 6 });
+  enemy.rebuild();
+  enemy.hp = enemy.max;
+  step(g, { type: 'cast', index: 1, x: enemy.x, z: enemy.z });
+  expect(p.unstoppable).toBeGreaterThan(0);
+  run(g, 18);
+  expect(enemy.brittle).toBeGreaterThan(0);
+  const hpWithBrittle = enemy.hp;
+  Object.assign(p, { winding: enemy.id, releaseAt: g.tick + 1 });
+  run(g, 2);
+  expect(enemy.brittle).toBe(0);
+  expect(enemy.hp).toBeLessThan(hpWithBrittle - 80);
+  // Q Volcanic Rupture spawns Magma Pillar -> E Searing Charge shatters it & knocks up enemy!
+  Object.assign(p, { x: 0, z: 0 });
+  Object.assign(enemy, { x: 420, z: 0, stun: 0 });
+  step(g, { type: 'cast', index: 0, x: enemy.x, z: enemy.z });
+  run(g, Math.round(1.6 * HZ));
+  const pillar = g.zones.find((z) => z.kind === 'magmaPillar' && z.fromId === p.id);
+  expect(pillar).toBeDefined();
+  step(g, { type: 'cast', index: 2, x: pillar!.x, z: pillar!.z });
+  run(g, 16);
+  expect(enemy.stun).toBeGreaterThan(0);
+  // R1 spawns incoming ram -> R2 redirects it forward!
+  Object.assign(p, { x: 0, z: 0 });
+  step(g, { type: 'cast', index: 3, x: 800, z: 0 });
+  run(g, 12);
+  expect(g.missiles.some((m) => m.kind === 'forgeRamIn' && m.fromId === p.id)).toBe(true);
+  for (let i = 0; i < 60; i++) {
+    const ram = g.missiles.find((m) => m.kind === 'forgeRamIn' && m.fromId === p.id);
+    if (ram && near(p, ram.head, 220)) {
+      step(g, { type: 'cast', index: 3, x: 800, z: 0 });
+      break;
+    }
+    step(g);
+  }
+  run(g, 6);
+  expect(g.missiles.some((m) => m.kind === 'forgeRamOut' && m.fromId === p.id)).toBe(true);
+});
+
+it('implements Yan (Zilean): double Time Bomb Q-W-Q AoE stun & Time Warp ally haste / enemy slow', () => {
+  const g = new Game(solo('yan'));
+  for (const h of g.heroes) Object.assign(h, { bot: false, hold: true });
+  const p = g.heroes[0],
+    ally = g.heroes[1],
+    enemy = g.heroes[5];
+  Object.assign(p, { x: 0, z: 0, level: 6, ranks: [2, 1, 2, 1] });
+  p.rebuild();
+  p.mana = p.maxMana;
+  Object.assign(ally, { x: 260, z: 0 });
+  Object.assign(enemy, { x: 420, z: 0, level: 6 });
+  enemy.rebuild();
+  enemy.hp = enemy.max;
+  // W cannot cast when Q & E are off cooldown
+  expect(p.canCast(1, g.tick)).toBe(false);
+  // Q1 -> W Rewind -> Q2 onto same enemy detonates Q1 immediately and stuns!
+  step(g, { type: 'cast', index: 0, x: enemy.x, z: enemy.z });
+  run(g, 10);
+  expect(p.canCast(1, g.tick)).toBe(true);
+  step(g, { type: 'cast', index: 1, x: 0, z: 0 });
+  expect(p.cooldowns[0]).toBe(0);
+  step(g, { type: 'cast', index: 0, x: enemy.x, z: enemy.z });
+  run(g, 14);
+  expect(enemy.stun).toBeGreaterThan(0);
+  expect(enemy.hp).toBeLessThan(enemy.max);
+  // E Time Warp hastes an ally and slows an enemy!
+  step(g, { type: 'cast', index: 2, x: ally.x, z: ally.z });
+  expect(ally.msBuff).toBeGreaterThan(0);
+  p.cooldowns[2] = 0;
+  step(g, { type: 'cast', index: 2, x: enemy.x, z: enemy.z });
+  expect(enemy.slow).toBeGreaterThan(0);
+  expect(enemy.slowPct).toBeGreaterThanOrEqual(40);
+});
+
+it('implements Hogan (Olaf): Berserker Rage, Undertow axe shred & pickup CD refund, Tough It Out shield & Reckless Swing', () => {
+  const g = new Game(solo('hogan'));
+  for (const h of g.heroes) Object.assign(h, { bot: false, hold: true });
+  const p = g.heroes[0],
+    enemy = g.heroes[5];
+  Object.assign(p, { x: 0, z: 0, level: 6, ranks: [2, 1, 2, 1] });
+  p.rebuild();
+  p.hp = p.max;
+  p.mana = p.maxMana;
+  const fullAs = p.as;
+  p.hp = Math.round(p.max * 0.3);
+  p.rebuild();
+  expect(p.as).toBeGreaterThan(fullAs * 1.4);
+  expect(p.lifesteal).toBeGreaterThan(0.1);
+  // W Tough It Out gives shield scaled by missing HP
+  step(g, { type: 'cast', index: 1, x: 0, z: 0 });
+  expect(p.shield).toBeGreaterThan(100);
+  // Q Undertow shreds armor, drops axe, and picking it up refunds cooldown!
+  p.hp = p.max;
+  p.rebuild();
+  Object.assign(enemy, { x: 450, z: 0, level: 6 });
+  enemy.rebuild();
+  enemy.hp = enemy.max;
+  step(g, { type: 'cast', index: 0, x: 450, z: 0 });
+  run(g, 14);
+  expect(enemy.armorShred).toBeGreaterThan(0);
+  const axe = g.zones.find((z) => z.kind === 'droppedAxe' && z.fromId === p.id);
+  expect(axe).toBeDefined();
+  const cdBeforePickup = p.cooldowns[0];
+  Object.assign(p, { x: axe!.x, z: axe!.z });
+  step(g);
+  expect(p.cooldowns[0]).toBeLessThan(cdBeforePickup);
+  // E Reckless Swing deals true damage ignoring armor
+  enemy.armor = 500;
+  const hpBeforeE = enemy.hp;
+  Object.assign(p, { x: enemy.x - 160, z: 0 });
+  step(g, { type: 'cast', index: 2, x: enemy.x, z: enemy.z });
+  run(g, 8);
+  expect(enemy.hp).toBeLessThan(hpBeforeE - 120);
+});
+
+it('implements Bolton (Xerath): Mana Surge, Arcanopulse Q charge beam, Eye of Destruction epicenter, Shocking Orb stun & Rite of the Arcane', () => {
+  const g = new Game(solo('bolton'));
+  for (const h of g.heroes) Object.assign(h, { bot: false, hold: true });
+  const p = g.heroes[0],
+    enemy = g.heroes[5];
+  Object.assign(p, { x: 0, z: 0, level: 6, ranks: [2, 2, 1, 1] });
+  p.rebuild();
+  p.mana = 100;
+  Object.assign(enemy, { x: 400, z: 0, level: 6 });
+  enemy.rebuild();
+  enemy.hp = enemy.max;
+  // Mana Surge restores doubled mana on champion AA
+  Object.assign(p, { winding: enemy.id, releaseAt: g.tick + 1 });
+  run(g, 8);
+  expect(p.mana).toBeGreaterThan(180);
+  expect(p.manaSurgeCd).toBeGreaterThan(0);
+  // Q1 charges Arcanopulse range past 1200 -> Q2 fires piercing beam after 528ms!
+  p.mana = p.maxMana;
+  Object.assign(enemy, { x: 1280, z: 0, hp: enemy.max });
+  step(g, { type: 'cast', index: 0, x: enemy.x, z: enemy.z });
+  expect(p.qChargeAt).toBeGreaterThanOrEqual(0);
+  run(g, Math.round(1.4 * HZ));
+  expect(p.boltonQRange(g.tick)).toBeGreaterThan(1350);
+  step(g, { type: 'cast', index: 0, x: enemy.x, z: enemy.z });
+  run(g, 14);
+  expect(enemy.hp).toBeLessThan(enemy.max);
+  // W Eye of Destruction epicenter applies heavy slow & bonus damage
+  enemy.clearSlows();
+  Object.assign(enemy, { x: 700, z: 0, hp: enemy.max });
+  step(g, { type: 'cast', index: 1, x: enemy.x, z: enemy.z });
+  run(g, 20);
+  expect(enemy.slowPct).toBeGreaterThanOrEqual(60);
+  // E Shocking Orb stuns longer at longer distance
+  Object.assign(enemy, { x: 950, z: 0, stun: 0 });
+  step(g, { type: 'cast', index: 2, x: enemy.x, z: enemy.z });
+  run(g, 19);
+  expect(enemy.stun).toBeGreaterThan(Math.round(1.5 * HZ));
+  // R1 anchors + grants 4 barrages -> wait 0.5s LoL lockout -> R2 calls down lightning strike at long range!
+  Object.assign(enemy, { x: 3000, z: 0, hp: enemy.max });
+  step(g, { type: 'cast', index: 3, x: enemy.x, z: enemy.z });
+  expect(p.rBarrageShots).toBe(4);
+  run(g, Math.round(0.5 * HZ));
+  step(g, { type: 'cast', index: 3, x: enemy.x, z: enemy.z });
+  run(g, 16);
+  expect(p.rBarrageShots).toBe(3);
+  expect(enemy.hp).toBeLessThan(enemy.max);
+});
+
 it('enforces full Summoner Rift structure lock chain: T1 -> T2 -> T3 -> Inhibitor -> Nexus Turrets -> Nexus', () => {
   const g = new Game();
   const t1 = g.towers.find((t) => t.team === 0 && t.lane === 1 && t.tier === 1)!;
@@ -293,7 +518,7 @@ it('enforces full Summoner Rift structure lock chain: T1 -> T2 -> T3 -> Inhibito
   expect(g.locked(nexus)).toBe(false);
 });
 
-it('matches Summoner Rift dimensions (~14,800 x 14,800), symmetric lanes, and routes around forest islands', () => {
+it('matches Summoner Rift dimensions (~14,800 x 14,800), symmetric lanes, walls, pits, alcoves, and Base Gates', () => {
   expect(MAP_SPAN).toBe(15200);
   expect(LIMIT * 2).toBeGreaterThanOrEqual(14300);
   // Fountain-to-fountain diagonal ~19,570 LoL units; Nexus-to-Mid-center ~8,287 units (~25.5s walk at 325 MS)
@@ -303,20 +528,26 @@ it('matches Summoner Rift dimensions (~14,800 x 14,800), symmetric lanes, and ro
   const nexusToMid = length(bases[0].x, bases[0].z);
   expect(nexusToMid / 325).toBeGreaterThan(24);
   expect(nexusToMid / 325).toBeLessThan(27);
-  // Every lane & structure is strictly mirrored across the river and clear of forest groves
+  // Every lane & structure is strictly mirrored across the river and clear of all Summoner's Rift walls
   for (const lane of [0, 1, 2]) {
     for (let i = 0; i <= 10; i++) {
       const a = routePoint(0, lane, i),
         b = routePoint(1, lane, i);
       expect([b.x, b.z]).toEqual([a.z, a.x]);
-      expect(groves.some((g) => near(a, g, g.r))).toBe(false);
+      expect(inWall(a)).toBe(false);
     }
     for (let i = 1; i < lanes[lane].length; i++) {
-      expect(groves.some((g) => segmentHits(lanes[lane][i - 1], lanes[lane][i], g, g.r))).toBe(
-        false,
-      );
+      expect(wallBlocks(lanes[lane][i - 1], lanes[lane][i])).toBe(false);
     }
   }
+  // Has fortified Base Ramparts, C-shaped Baron/Dragon Pits, Top/Bot Alcoves, Base Gates & 28 Brushes
+  expect(walls.filter((w) => w.kind === 'rampart')).toHaveLength(12);
+  expect(walls.filter((w) => w.kind === 'pit')).toHaveLength(2);
+  expect(walls.filter((w) => w.kind === 'alcove')).toHaveLength(2);
+  expect(baseGates).toHaveLength(4);
+  expect(brushes).toHaveLength(28);
+
+  // Pathfinding routes cleanly around walls and uses defending-team Base Gate shortcuts
   const start = pt(-6200, 0),
     end = pt(-550, -5900);
   const path = findPath(start, end);
@@ -324,9 +555,54 @@ it('matches Summoner Rift dimensions (~14,800 x 14,800), symmetric lanes, and ro
   expect(path.at(-1)).toEqual(end);
   let last = start;
   for (const to of path) {
-    expect(groves.some((g) => segmentHits(last, to, g, g.r))).toBe(false);
+    expect(wallBlocks(last, to)).toBe(false);
     last = to;
   }
+  const blueGatePath = findPath(bases[0], pt(-3620, 960), 0);
+  const enemyGatePath = findPath(bases[0], pt(-3620, 960), 1);
+  const pathLen = (from: typeof start, p: typeof path) =>
+    p.reduce(
+      (acc, q, i) => acc + length(q.x - (i ? p[i - 1].x : from.x), q.z - (i ? p[i - 1].z : from.z)),
+      0,
+    );
+  expect(pathLen(bases[0], blueGatePath)).toBeLessThan(pathLen(bases[0], enemyGatePath));
+});
+
+it('implements Summoner Rift brush stealth, shared-brush reveal, Hawkshot reveal & 4.5s combat reveal', () => {
+  const g = new Game(solo('fee'));
+  for (const h of g.heroes) Object.assign(h, { bot: false, hold: true });
+  const p = g.heroes[0],
+    enemy = g.heroes[5];
+  const bush = brushes[5]; // Upper River Pixel ("dot") bush (-1860, -1860)
+  // Enemy hides inside brush; Fee stands 450u outside (well within 1200 vision range!) -> Enemy is hidden!
+  Object.assign(enemy, { x: bush.a.x, z: bush.a.z });
+  Object.assign(p, { x: bush.a.x + 450, z: bush.a.z });
+  expect(brushAt(enemy)).toBe(bush.id);
+  expect(brushAt(p)).toBe(-1);
+  expect(g.hasVision(p.team, enemy)).toBe(true);
+  expect(g.visible(p.team, enemy)).toBe(false);
+
+  // Entering the SAME brush immediately reveals the enemy!
+  Object.assign(p, { x: bush.a.x + 60, z: bush.a.z });
+  expect(brushAt(p)).toBe(bush.id);
+  expect(g.visible(p.team, enemy)).toBe(true);
+
+  // Stepping back out hides the enemy again; Hawkshot (Fee E) flying over reveals them in brush!
+  Object.assign(p, { x: bush.a.x + 450, z: bush.a.z });
+  expect(g.visible(p.team, enemy)).toBe(false);
+  step(g, { type: 'learn', index: 2 }, { type: 'cast', index: 2, x: bush.a.x, z: bush.a.z });
+  run(g, 15);
+  expect(g.visible(p.team, enemy)).toBe(true);
+  run(g, 6 * HZ);
+  expect(g.visible(p.team, enemy)).toBe(false);
+
+  // Attacking from brush reveals the enemy for 4.5s!
+  Object.assign(enemy, { winding: p.id, releaseAt: g.tick + 1 });
+  run(g, 8);
+  expect(enemy.brushRevealUntil).toBeGreaterThan(g.tick + 3 * HZ);
+  expect(g.visible(p.team, enemy)).toBe(true);
+  run(g, 5 * HZ);
+  expect(g.visible(p.team, enemy)).toBe(false);
 });
 
 it('supports Health Potion healing, Zhonya Stasis, and 8s Recall interrupted by move or HP damage', () => {
@@ -434,10 +710,71 @@ it('matches LoL separate pathRadius vs gameplay radius, local unit steering, and
   );
 });
 
-it('projects clicks near a grove centre to its rim without overshooting diagonally', () => {
+it('projects clicks near a wall centre to its rim without overshooting diagonally', () => {
   const grove = groves[0];
   const path = findPath(bases[0], pt(grove.x + 1, grove.z + 1));
   const end = path.at(-1)!;
-  expect(near(end, grove, grove.r)).toBe(false);
-  expect(near(end, grove, grove.r + 3)).toBe(true);
+  expect(inWall(end)).toBe(false);
+  expect(near(end, grove, grove.r + 80)).toBe(true);
+});
+
+it('closes outer corner wall pockets and keeps clearTrees and findPath outside walls', () => {
+  // No disconnected walkable pockets behind top_corner or top_corner_red
+  expect(inWall(pt(-LIMIT, -LIMIT))).toBe(true);
+  expect(inWall(pt(LIMIT, LIMIT))).toBe(true);
+  for (const corner of [pt(-LIMIT, -LIMIT), pt(LIMIT, LIMIT), pt(-LIMIT, 3180), pt(LIMIT, -3180)]) {
+    const cleared = clearTrees(pt(corner.x, corner.z));
+    expect(Math.abs(cleared.x)).toBeLessThanOrEqual(LIMIT);
+    expect(Math.abs(cleared.z)).toBeLessThanOrEqual(LIMIT);
+    expect(inWall(cleared)).toBe(false);
+  }
+  // findPath starting from inside a wall sanitizes start and never falls back to a blocked segment
+  const p = findPath(pt(-LIMIT, -LIMIT), pt(0, 0), 0);
+  expect(inWall(p.at(-1)!, 0, 0)).toBe(false);
+  let prev = clearTrees(pt(-LIMIT, -LIMIT), 0);
+  for (const wp of p) {
+    expect(wallBlocks(prev, wp, 0)).toBe(false);
+    prev = wp;
+  }
+});
+
+it('keeps Baron Nashor immune to displacement and redirects Leif R2 on the final dash tick', () => {
+  // 1) Baron Nashor (speed 0, epic) must never be displaced by Buster Shot knockback!
+  const g = new Game(solo('connie'));
+  for (const h of g.heroes) Object.assign(h, { bot: false, hold: true });
+  const baronCamp = g.camps.find((c) => c.type === 'baron')!;
+  baronCamp.stage = 'baron';
+  baronCamp.respawnAt = BARON_SPAWN_TICK;
+  g.tick = BARON_SPAWN_TICK;
+  step(g);
+  const baron = g.units.find((u) => u.kind === 'monster' && u.monsterKind === 'baron')!;
+  const bx = baron.x,
+    bz = baron.z;
+  const connie = g.heroes[0];
+  Object.assign(connie, { x: bx - 320, z: bz, level: 6, ranks: [2, 1, 1, 1] });
+  connie.rebuild();
+  connie.mana = connie.maxMana;
+  step(g, { type: 'cast', index: 3, x: bx, z: bz });
+  run(g, 18);
+  expect(baron.x).toBe(bx);
+  expect(baron.z).toBe(bz);
+
+  // 2) Leif R2 (ornnR2) colliding with the incoming ram on its final tick still sends forgeRamOut 2550u!
+  const g2 = new Game(solo('leif'));
+  for (const h of g2.heroes) Object.assign(h, { bot: false, hold: true });
+  const leif = g2.heroes[0];
+  Object.assign(leif, { x: 0, z: 0, level: 6, ranks: [2, 1, 1, 1] });
+  leif.rebuild();
+  leif.mana = leif.maxMana;
+  step(g2, { type: 'cast', index: 3, x: 800, z: 0 });
+  run(g2, 12); // finish 500ms R1 cast windup
+  const ram = g2.missiles.find((m) => m.id === leif.ramId && m.kind === 'forgeRamIn')!;
+  expect(ram).toBeTruthy();
+  // Position ram so Leif's 350u R2 headbutt east only enters 280u radius on the final tick of the dash!
+  ram.head = pt(630, 0);
+  ram.speed = 0;
+  step(g2, { type: 'cast', index: 3, x: 350, z: 0 });
+  run(g2, 10);
+  expect(ram.kind).toBe('forgeRamOut');
+  expect(length(ram.b.x - ram.a.x, ram.b.z - ram.a.z)).toBeGreaterThanOrEqual(2500);
 });

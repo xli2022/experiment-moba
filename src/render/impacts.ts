@@ -40,16 +40,23 @@ export const phase = (e: Animation, now: number) => sat((now - e.start) / (HZ * 
 export function capture(active: Animation[], g: Game, player: Unit, seen: Set<number>) {
   const kept = active.filter((e) => phase(e, g.tick) < 1);
   for (const e of g.effects) {
-    if (!seen.has(e.from) && !seen.has(e.to)) continue;
-    // Show the impact on a visible ally without drawing a path back into fog.
-    if ((e.kind === 'attack' || e.kind === 'cast') && !seen.has(e.from)) continue;
+    const from = g.get(e.from);
+    const hero = from?.kind === 'hero' ? from.hero : undefined;
+    const visibleLanding =
+      e.kind === 'cast' &&
+      !!e.landing &&
+      !(hero === 'leif' && e.value === 3) &&
+      g.hasVision(player.team, e.b);
+    if (!visibleLanding) {
+      if (!seen.has(e.from) && !seen.has(e.to)) continue;
+      // Show the impact on a visible ally without drawing a path back into fog.
+      if ((e.kind === 'attack' || e.kind === 'cast') && !seen.has(e.from)) continue;
+    }
     if (e.kind === 'buy' || e.kind === 'sell' || e.kind === 'blocked' || e.kind === 'inhib')
       continue;
     if (e.kind === 'gold' && player.id !== e.from) continue;
-    const from = g.get(e.from),
-      target = g.get(e.to),
+    const target = g.get(e.to),
       victim = target?.kind;
-    const hero = from?.kind === 'hero' ? from.hero : undefined;
     if (e.kind === 'spin' && e.value === 325) continue;
     const landing = !!e.landing;
     let duration = 0.62;
@@ -59,8 +66,9 @@ export function capture(active: Animation[], g: Game, player: Unit, seen: Set<nu
     if (e.kind === 'fall') duration = victim === 'hero' || victim === 'tower' ? 1.08 : 0.56;
     if (e.kind === 'objective' || e.kind === 'recall' || e.kind === 'level') duration = 0.99;
     if (e.kind === 'cast') {
-      duration = hero === 'efrigid' || landing || e.value === 3 ? 0.78 : 0.48;
+      duration = hero === 'efrigid' || hero === 'bolton' || landing || e.value === 3 ? 0.78 : 0.48;
       if (hero === 'azura' && e.value === 1) duration = 0.88;
+      if (hero === 'bolton' && e.value === 0 && !e.primaryCast) duration = 0.52;
     }
     kept.push({
       ...e,
@@ -96,7 +104,12 @@ function attack(f: Radiance, e: Animation, t: number, at: Vec, angle: number) {
   const b = up(at, e.victim === 'hero' ? 1.12 : e.victim === 'tower' ? 2.38 : 0.82);
   if (!e.value) {
     const r = e.hero ? 1.69 : epic || e.monster === 'red' || e.monster === 'blue' ? 2.06 : 1.04;
-    const tint = e.hero === 'masamune' ? scarlet : e.hero === 'lancelot' ? sun : c;
+    const tint =
+      e.hero === 'masamune' || e.hero === 'hogan'
+        ? scarlet
+        : e.hero === 'lancelot' || e.hero === 'leif'
+          ? sun
+          : c;
     const center = lerp(a, b, 0.45);
     slash(
       f,
@@ -111,7 +124,18 @@ function attack(f: Radiance, e: Animation, t: number, at: Vec, angle: number) {
     );
     return;
   }
-  const tint = e.hero === 'azura' ? rose : e.hero === 'efrigid' ? ice : e.hero === 'fee' ? mint : c;
+  const tint =
+    e.hero === 'azura'
+      ? rose
+      : e.hero === 'yan'
+        ? purple
+        : e.hero === 'efrigid' || e.hero === 'bolton'
+          ? ice
+          : e.hero === 'fee'
+            ? mint
+            : e.hero === 'connie'
+              ? sun
+              : c;
   const fly = (u: number) =>
     up(lerp(a, b, u), 4 * u * (1 - u) * (tower ? 0.9 : e.hero ? 0.18 : 0.48));
   const head = fly(t);
@@ -197,8 +221,9 @@ export function judgment(f: Radiance, p: Vec, height: number, opacity: number) {
   f.light.sprite(guard, 1.8, sun, 0.57 * a);
 }
 
-function lightning(f: Radiance, p: Vec, t: number, seed: number) {
+function lightning(f: Radiance, p: Vec, t: number, seed: number, color = sun) {
   const alpha = sat(1 - t * 1.62);
+  const edge = color === ice ? 0x269eff : 0xff9c14;
   let last = p;
   for (let i = 1; i <= 9; i++) {
     const next = offset(
@@ -207,9 +232,9 @@ function lightning(f: Radiance, p: Vec, t: number, seed: number) {
       i * 1.24,
       (noise(seed - i) - 0.5) * 0.51,
     );
-    f.ink.line(last, next, 0.34, 0xff9c14, alpha * 0.84);
+    f.ink.line(last, next, 0.34, edge, alpha * 0.84);
     f.ink.line(last, next, 0.12, ivory, alpha);
-    f.light.line(last, next, 0.69, sun, alpha * 0.58);
+    f.light.line(last, next, 0.69, color, alpha * 0.58);
     if (i % 3 === 2) {
       const elbow = offset(last, i % 2 ? -0.76 : 0.76, -0.2, 0.2);
       f.ink.line(last, elbow, 0.073, ivory, alpha);
@@ -217,7 +242,7 @@ function lightning(f: Radiance, p: Vec, t: number, seed: number) {
         elbow,
         offset(elbow, i % 2 ? -0.57 : 0.57, -0.97, 0),
         0.054,
-        sun,
+        color,
         alpha,
         0.018,
         0.02,
@@ -225,9 +250,9 @@ function lightning(f: Radiance, p: Vec, t: number, seed: number) {
     }
     last = next;
   }
-  f.pool(p, 2.58, sun, alpha);
-  f.ink.band(p, 2.1 * out(t), 0.36, sun, 1 - t, 0);
-  burst(f, up(p, 0.22), t, sun, 2.19, 18, seed);
+  f.pool(p, 2.58, color, alpha);
+  f.ink.band(p, 2.1 * out(t), 0.36, color, 1 - t, 0);
+  burst(f, up(p, 0.22), t, color, 2.19, 18, seed);
 }
 
 function cast(f: Radiance, e: Animation, t: number, a: Vec, b: Vec, angle: number, time: number) {
@@ -287,16 +312,94 @@ function cast(f: Radiance, e: Animation, t: number, a: Vec, b: Vec, angle: numbe
   } else if (e.hero === 'fee' && i === 0) {
     sigil(f, a, 1.9 * out(t), time, mint, alpha);
     burst(f, up(a, 0.65), t, mint, 1.74, 14, seed);
+  } else if (e.hero === 'connie') {
+    if (i === 0) {
+      sigil(f, a, 1.95 * out(t), time * 2, sun, alpha);
+      burst(f, up(a, 0.75), t, sun, 1.85, 16, seed);
+    } else if (e.landing) {
+      const r = i === 1 ? 3.5 : i === 2 ? 3.2 : 2.6;
+      const c = i === 1 ? mint : sun;
+      f.pool(b, r, c, 0.55 * alpha);
+      f.ink.band(b, r * out(t), 0.42, c, alpha, 0);
+      burst(f, up(b, 0.45), t, c, r * 0.85, 22, seed);
+    } else if (i === 1) {
+      f.ink.band(a, 2.4 * out(t), 0.36, mint, alpha, 0);
+      burst(f, up(a, 0.35), t, mint, 2.1, 14, seed);
+    }
+  } else if (e.hero === 'leif') {
+    if (i === 2 && e.landing) {
+      f.pool(b, 3.6, 0xff6e1a, 0.68 * alpha);
+      f.ink.band(b, 3.6 * out(t), 0.58, sun, alpha, 0);
+      burst(f, up(b, 0.3), t, 0xff7020, 3.5, 26, seed);
+      debris(f, b, t, 0xff7020, true, seed);
+    } else if (i === 1) {
+      f.ink.band(a, 2.6 * out(t), 0.45, 0xff7020, alpha, 0);
+    } else if (i === 3) {
+      sigil(f, a, 2.4 * out(t), time, 0xff7020, alpha);
+      burst(f, up(a, 0.8), t, sun, 2.4, 18, seed);
+    }
+  } else if (e.hero === 'yan') {
+    if (i === 0 && e.landing) {
+      f.pool(b, 3.5, purple, 0.56 * alpha);
+      sigil(f, b, 3.5 * out(t), -time * 2, sun, alpha, 8);
+      f.ink.band(b, 3.5 * out(t), 0.45, purple, alpha, 0);
+      burst(f, up(b, 0.4), t, purple, 3.1, 24, seed);
+    } else if (i === 1) {
+      sigil(f, a, 2.1 * out(t), -time * 4, sun, alpha, 6);
+      pillar(f, a, 3.2, 1.1, purple, alpha * 0.85, time);
+    } else if (i === 2) {
+      sigil(f, b, 1.8 * out(t), time * 3, ice, alpha, 6);
+      burst(f, up(b, 0.8), t, sun, 1.6, 12, seed);
+    } else if (i === 3) {
+      sigil(f, b, 2.2 * out(t), time * 1.5, sun, alpha, 8);
+      pillar(f, b, 4.4, 1.35, sun, alpha * 0.9, time);
+    }
+  } else if (e.hero === 'hogan') {
+    if (i === 1) {
+      pillar(f, a, 3.4, 1.25, scarlet, alpha * 0.88, time);
+      sigil(f, a, 1.8 * out(t), time, sun, alpha);
+    } else if (i === 2) {
+      lightning(f, b, t, seed, sun);
+    } else if (i === 3) {
+      f.pool(a, 3.2, scarlet, 0.7 * alpha);
+      f.ink.band(a, 3.2 * out(t), 0.55, scarlet, alpha, 0);
+      pillar(f, a, 4.8, 1.45, scarlet, alpha * 0.95, time);
+      burst(f, up(a, 0.6), t, sun, 3.1, 24, seed);
+    }
+  } else if (e.hero === 'bolton') {
+    if (i === 0 && !e.primaryCast) {
+      // Q2 Arcanopulse blinding piercing lightning beam from a to b!
+      const s = up(a, 1.15),
+        end = up(b, 1.15);
+      f.light.line(s, end, 1.45, ice, alpha * 0.72, 1.45, alpha * 0.72);
+      f.ink.line(s, end, 0.64, 0x229eff, alpha * 0.9, 0.64, alpha * 0.9);
+      f.ink.line(s, end, 0.24, ivory, alpha, 0.24, alpha);
+      for (let k = 0; k < 6; k++) {
+        const u = k / 5;
+        const mid = offset(lerp(s, end, u), (noise(seed + k) - 0.5) * 0.7, 0.15, (noise(k) - 0.5) * 0.7);
+        f.star(mid, 0.85, ice, alpha);
+      }
+      burst(f, end, t, ice, 2.2, 16, seed);
+    } else if (e.landing && (i === 1 || i === 3)) {
+      lightning(f, b, t, seed, ice);
+      const r = i === 1 ? 2.75 : 2.0;
+      f.ink.band(b, r * out(t), 0.35, ice, alpha, 0);
+    } else if (i === 0 || i === 3) {
+      sigil(f, a, (i === 3 ? 2.4 : 1.7) * out(t), time * 2, ice, alpha, 8);
+      pillar(f, a, 3.6, 1.15, ice, alpha * 0.82, time);
+    }
   }
   if (!e.landing && t < 0.48) {
     const tint =
       e.hero === 'azura'
         ? rose
-        : e.hero === 'masamune'
-          ? scarlet
-          : e.hero === 'lancelot'
-            ? sun
-            : ice;
+        : e.hero === 'yan'
+          ? purple
+          : e.hero === 'masamune' || e.hero === 'hogan'
+            ? scarlet
+            : e.hero === 'lancelot' || e.hero === 'leif' || e.hero === 'connie'
+              ? sun
+              : ice;
     f.star(along(up(a, 1.38), angle, 0.74), 1.05, tint, 1 - t / 0.48);
   }
 }
@@ -338,16 +441,16 @@ export function impact(f: Radiance, e: Animation, t: number, now: number, target
     case 'hit': {
       if (t > 0.54) break;
       const c =
-        e.hero === 'fee'
+        e.hero === 'fee' || e.hero === 'efrigid' || e.hero === 'bolton'
           ? ice
           : e.hero === 'azura'
             ? rose
-            : e.hero === 'lancelot'
-              ? sun
-              : e.hero === 'masamune'
-                ? scarlet
-                : e.hero === 'efrigid'
-                  ? ice
+            : e.hero === 'yan'
+              ? purple
+              : e.hero === 'lancelot' || e.hero === 'leif' || e.hero === 'connie'
+                ? sun
+                : e.hero === 'masamune' || e.hero === 'hogan'
+                  ? scarlet
                   : color;
       const big = e.value >= 140 || e.crit;
       const p = up(b, e.victim === 'tower' ? 1.96 : e.victim === 'hero' ? 1.24 : 0.88);

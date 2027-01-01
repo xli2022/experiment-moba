@@ -437,3 +437,288 @@ it('sells the starter only when the final build item is affordable', () => {
   expect(p.items).toContain(ITEM.BLOODTHIRSTER);
   expect(p.items).not.toContain(ITEM.DORANS_BLADE);
 });
+
+it('plays Yan (Zilean) smartly: saves a dying ally with Chronoshift and chains double Time Bomb', () => {
+  const g = new Game(solo('yan'));
+  for (const h of g.heroes) Object.assign(h, { bot: false, hold: true, x: h.team === 0 ? -6800 : 6800, z: h.team === 0 ? 6800 : -6800 });
+  const yan = g.heroes[0];
+  const ally = g.heroes[1];
+  const foe = g.heroes[5];
+  Object.assign(yan, { x: 0, z: 0, bot: true, hold: false, level: 6, ranks: [2, 1, 1, 1] });
+  yan.rebuild();
+  yan.mana = yan.maxMana;
+  Object.assign(ally, { x: 240, z: 0, hp: 90, lastHeroHit: g.tick });
+  Object.assign(foe, { x: 460, z: 0, level: 6 });
+  foe.rebuild();
+  foe.hp = foe.max;
+  run(g, 8);
+  expect(ally.chronoUntil).toBeGreaterThan(g.tick);
+  // Now ally is healthy -> Yan chains Q -> W -> Q double bomb onto foe!
+  ally.hp = ally.max;
+  ally.chronoUntil = 0;
+  run(g, 35);
+  expect(foe.stun).toBeGreaterThan(0);
+});
+
+it('plays Hogan (Olaf) smartly: cleanses Stun with Ragnarok and retrieves thrown axe', () => {
+  const g = new Game(solo('hogan'));
+  for (const h of g.heroes) Object.assign(h, { bot: false, hold: true, x: h.team === 0 ? -6800 : 6800, z: h.team === 0 ? 6800 : -6800 });
+  const olaf = g.heroes[0];
+  const foe = g.heroes[5];
+  Object.assign(olaf, { x: 0, z: 0, bot: true, hold: false, level: 6, ranks: [2, 1, 1, 1], stun: 40 });
+  olaf.rebuild();
+  olaf.mana = olaf.maxMana;
+  Object.assign(foe, { x: 350, z: 0, level: 6 });
+  foe.rebuild();
+  foe.hp = foe.max;
+  run(g, 4);
+  expect(olaf.stun).toBe(0);
+  expect(olaf.ragTicks).toBeGreaterThan(0);
+
+  // Dropped Undertow axe nearby -> Hogan walks over to pick it up and refunds Q cooldown to <= 2.5s!
+  Object.assign(foe, { x: 5000, z: -5000 });
+  olaf.cooldowns[0] = 8 * HZ;
+  olaf.qThrowTick = g.tick - 10;
+  g.zones.push({
+    id: 9997,
+    kind: 'droppedAxe',
+    fromId: olaf.id,
+    team: olaf.team,
+    x: olaf.x + 220,
+    z: olaf.z,
+    radius: 125,
+    until: g.tick + 8 * HZ,
+    nextTick: 0,
+    damage: 0,
+    slowPct: 0,
+    targetId: -1,
+  });
+  run(g, 25);
+  expect(g.zones.some((z) => z.id === 9997)).toBe(false);
+  expect(olaf.cooldowns[0]).toBeLessThanOrEqual(Math.round(2.5 * HZ));
+});
+
+it('plays Leif (Ornn) smartly: shatters his own Q Magma Pillar with E and crafts gear away from base', () => {
+  const g = new Game(solo('leif'));
+  for (const h of g.heroes) Object.assign(h, { bot: false, hold: true, x: h.team === 0 ? -6800 : 6800, z: h.team === 0 ? 6800 : -6800 });
+  const ornn = g.heroes[0];
+  const foe = g.heroes[5];
+  Object.assign(ornn, { x: 0, z: 0, bot: true, hold: false, level: 6, ranks: [2, 1, 1, 1], gold: 1200, lastHit: -1000 });
+  ornn.rebuild();
+  ornn.mana = ornn.maxMana;
+  // Out of combat in Mid lane -> Living Forge automatically crafts starter/component!
+  run(g, 6);
+  expect(ornn.items.length).toBeGreaterThan(0);
+  // Spawn erupted Magma Pillar next to foe -> Leif slams into it with E!
+  Object.assign(ornn, { x: 0, z: 0 });
+  Object.assign(foe, { x: 420, z: 0, level: 6 });
+  foe.rebuild();
+  foe.hp = foe.max;
+  g.zones.push({
+    id: 9998,
+    kind: 'magmaPillar',
+    fromId: ornn.id,
+    team: ornn.team,
+    x: 420,
+    z: 0,
+    radius: 100,
+    until: g.tick + 4 * HZ,
+    nextTick: 0,
+    damage: 0,
+    slowPct: 0,
+    targetId: -1,
+    readyAt: g.tick,
+  });
+  run(g, 20);
+  expect(foe.stun).toBeGreaterThan(0);
+});
+
+it('plays Bolton (Xerath) smartly: charges Q Arcanopulse and fires R2 Arcane Barrages at distant low-HP targets', () => {
+  const g = new Game(solo('bolton'));
+  for (const h of g.heroes) Object.assign(h, { bot: false, hold: true, x: h.team === 0 ? -6800 : 6800, z: h.team === 0 ? 6800 : -6800 });
+  const xerath = g.heroes[0];
+  const ally = g.heroes[1];
+  const foe = g.heroes[5];
+  Object.assign(xerath, { x: 0, z: 0, bot: true, hold: false, level: 6, ranks: [2, 1, 1, 1] });
+  xerath.rebuild();
+  xerath.mana = xerath.maxMana;
+  // First verify Q1 charge -> Q2 Arcanopulse beam firing at medium-long range
+  xerath.cooldowns[1] = 200;
+  xerath.cooldowns[2] = 200;
+  xerath.cooldowns[3] = 200;
+  Object.assign(foe, { x: 980, z: 0, level: 6 });
+  foe.rebuild();
+  foe.hp = foe.max;
+  let sawCharge = false;
+  for (let i = 0; i < 40; i++) {
+    step(g);
+    if (xerath.qChargeAt >= 0) sawCharge = true;
+  }
+  expect(sawCharge).toBe(true);
+  expect(foe.hp).toBeLessThan(foe.max);
+
+  // Now put ally near distant low-HP foe so foe is visible at 2200 range -> Bolton opens Rite of the Arcane and rains R2!
+  xerath.cooldowns[3] = 0;
+  xerath.qChargeAt = -1;
+  xerath.mana = xerath.maxMana;
+  Object.assign(xerath, { x: 0, z: 0 });
+  Object.assign(ally, { x: 2050, z: 0, hp: ally.max });
+  Object.assign(foe, { x: 2200, z: 0, level: 6 });
+  foe.rebuild();
+  foe.hp = 260;
+  run(g, 45);
+  expect(xerath.rBarrageFired).toBeGreaterThan(0);
+  expect(foe.hp).toBeLessThan(260);
+});
+
+it('never freezes staring at an under-tower enemy or ping-pongs at untanked enemy turrets', () => {
+  // 1) Under-tower enemy + active nearby enemy: bot must engage the reachable enemy instead of freezing!
+  const g = duelSetup();
+  const hogan = g.heroes[8]; // Team 1 Hogan (Jungler)
+  const underTowerFoe = g.heroes[3]; // Team 0 Masamune standing under Azure Mid T1
+  const nearbyFoe = g.heroes[4]; // Team 0 Efrigid standing right beside Hogan outside turret
+  const blueMidT1 = g.towers.find((t) => t.team === 0 && t.lane === 1 && t.tier === 1)!;
+  Object.assign(underTowerFoe, { x: blueMidT1.x + 120, z: blueMidT1.z - 120, hp: underTowerFoe.max });
+  Object.assign(hogan, {
+    x: blueMidT1.x + 760,
+    z: blueMidT1.z - 760,
+    bot: true,
+    hold: false,
+    level: 6,
+    ranks: [2, 1, 1, 1],
+  });
+  hogan.rebuild();
+  hogan.hp = hogan.max;
+  hogan.mana = hogan.maxMana;
+  Object.assign(nearbyFoe, {
+    x: hogan.x + 360,
+    z: hogan.z - 120,
+    level: 6,
+  });
+  nearbyFoe.rebuild();
+  nearbyFoe.hp = nearbyFoe.max;
+
+  run(g, 2 * HZ);
+  expect(nearbyFoe.hp).toBeLessThan(nearbyFoe.max);
+
+  // 2) Approaching an untanked enemy side-lane turret with no wave: bot holds smoothly without 180-deg ping-pong!
+  const g2 = duelSetup();
+  const bot = g2.heroes[5]; // Team 1 Connie (Bot lane)
+  const blueBotT2 = g2.towers.find((t) => t.team === 0 && t.lane === 2 && t.tier === 2)!;
+  Object.assign(bot, {
+    x: blueBotT2.x + 1080,
+    z: blueBotT2.z - 320,
+    bot: true,
+    hold: false,
+    lane: 2,
+    wp: 7,
+    level: 6,
+  });
+  bot.rebuild();
+  bot.hp = bot.max;
+
+  let hardFlips = 0;
+  let lastAng: number | null = null;
+  for (let i = 0; i < 4 * HZ; i++) {
+    step(g2);
+    if (bot.dx || bot.dz) {
+      const ang = Math.atan2(bot.dx, bot.dz);
+      if (lastAng !== null) {
+        const diff = Math.abs(Math.atan2(Math.sin(ang - lastAng), Math.cos(ang - lastAng)));
+        if (diff > Math.PI * 0.65) hardFlips++;
+      }
+      lastAng = ang;
+    }
+  }
+  expect(hardFlips).toBeLessThanOrEqual(2);
+  expect(near(bot, blueBotT2, blueBotT2.range + blueBotT2.radius)).toBe(false);
+});
+
+it('navigates smoothly around jungle walls and allied minion waves without rapid direction flips', () => {
+  const g = duelSetup();
+  run(g, FIRST_WAVE_TICK + 1);
+  const hero = g.heroes[1]; // Team 0 Lancelot walking past allied Top minions
+  const wave = g.units.filter((u) => u.kind === 'minion' && u.team === 0 && u.lane === 0);
+  const startX = -6200;
+  const startZ = 2400;
+  Object.assign(hero, { x: startX, z: startZ, bot: true, hold: false, lane: 0, wp: 4 });
+  wave.forEach((m, idx) => {
+    Object.assign(m, { x: startX + ((idx % 2) * 50 - 25), z: startZ - 90 - idx * 65, wp: 4 });
+  });
+
+  let rapidReversals = 0;
+  let lastAng: number | null = null;
+  let lastFlipTick = -100;
+  for (let i = 0; i < 3 * HZ; i++) {
+    step(g);
+    if (hero.dx || hero.dz) {
+      const ang = Math.atan2(hero.dx, hero.dz);
+      if (lastAng !== null) {
+        const diff = Math.abs(Math.atan2(Math.sin(ang - lastAng), Math.cos(ang - lastAng)));
+        if (diff > Math.PI * 0.55) {
+          if (g.tick - lastFlipTick <= 6) rapidReversals++;
+          lastFlipTick = g.tick;
+        }
+      }
+      lastAng = ang;
+    }
+  }
+  expect(rapidReversals).toBe(0);
+  // Hero made steady forward progress along Top lane (-z direction)
+  expect(hero.z).toBeLessThan(startZ - 600);
+});
+
+it('does not self-cast Efrigid R at full HP on out-of-range sticky focus and exits ground hazards away from epicenter', () => {
+  // 1) Efrigid R must NOT fall back to self-stasis when her sticky focus target is > 680u away!
+  const g = new Game(solo('efrigid'));
+  for (const h of g.heroes)
+    Object.assign(h, { bot: false, hold: true, x: h.team === 0 ? -6800 : 6800, z: h.team === 0 ? 6800 : -6800 });
+  const liss = g.heroes[0];
+  const ally = g.heroes[1];
+  const foe = g.heroes[5];
+  Object.assign(liss, {
+    x: 0,
+    z: 0,
+    bot: true,
+    hold: false,
+    level: 6,
+    ranks: [2, 1, 1, 1],
+    aiFocusId: foe.id,
+    aiFocusUntil: g.tick + 18,
+  });
+  liss.rebuild();
+  liss.hp = liss.max;
+  liss.mana = liss.maxMana;
+  Object.assign(ally, { x: -120, z: 0 });
+  Object.assign(foe, { x: 750, z: 0, level: 6 });
+  foe.rebuild();
+  foe.hp = foe.max;
+  run(g, 4);
+  expect(liss.stasis).toBe(0);
+
+  // 2) Bot standing on the far side of an enemy AoE zone from base must exit outward, never into the epicenter!
+  const g2 = duelSetup();
+  const fee = g2.heroes[0];
+  Object.assign(fee, { x: 180, z: -180, bot: true, hold: false, level: 6 });
+  fee.rebuild();
+  fee.hp = fee.max;
+  const zoneCenter = pt(0, 0);
+  const startD2 = dist2(fee, zoneCenter);
+  g2.zones.push({
+    id: 9996,
+    kind: 'eyeOfDestruction',
+    fromId: g2.heroes[9].id,
+    team: 1,
+    x: 0,
+    z: 0,
+    radius: 275,
+    until: g2.tick + 12,
+    nextTick: 0,
+    damage: 200,
+    slowPct: 25,
+    targetId: -1,
+    rank: 1,
+  });
+  run(g2, 5);
+  expect(dist2(fee, zoneCenter)).toBeGreaterThan(startD2);
+});

@@ -9,6 +9,7 @@ import {
 } from './items';
 import {
   Unit,
+  BOLTON_Q_HOLD_TICKS,
   MASAMUNE_R2_RANGE,
   FIRST_WAVE_TICK,
   WAVE_EARLY,
@@ -52,6 +53,9 @@ import {
   segmentHits,
   routePoint,
   LANE_LAST,
+  LIMIT,
+  inWall,
+  brushAt,
   type Point,
 } from './map';
 import { HZ, STEP, lineup, validCommand, type Command, type Seat, type Frame } from './commands';
@@ -156,7 +160,15 @@ export type MissileKind =
   | 'shuriken'
   | 'iceShard'
   | 'iceShardShatter'
-  | 'glacialClaw';
+  | 'glacialClaw'
+  | 'explosiveCharge'
+  | 'busterShot'
+  | 'volcanicFissure'
+  | 'forgeRamIn'
+  | 'forgeRamOut'
+  | 'timeBomb'
+  | 'undertowAxe'
+  | 'shockingOrb';
 
 export interface Missile {
   id: number;
@@ -174,9 +186,23 @@ export interface Missile {
   maxRange: number;
   hit: Set<number>;
   groupId: number; // Shared hit group (e.g. Ashe W arrows)
+  targetId?: number;
+  extra?: number;
 }
 
-export type ZoneKind = 'vision' | 'shroud' | 'tombBlizzard' | 'hatefog' | 'assassinRing' | 'shrine';
+export type ZoneKind =
+  | 'vision'
+  | 'shroud'
+  | 'tombBlizzard'
+  | 'hatefog'
+  | 'assassinRing'
+  | 'shrine'
+  | 'magmaPillar'
+  | 'timeBomb'
+  | 'droppedAxe'
+  | 'eyeOfDestruction'
+  | 'arcaneBarrage'
+  | 'explosiveBomb';
 export interface Zone {
   id: number;
   kind: ZoneKind;
@@ -190,6 +216,11 @@ export interface Zone {
   damage: number;
   slowPct: number;
   targetId: number;
+  rank?: number;
+  stacks?: number;
+  readyAt?: number;
+  centerDamage?: number;
+  centerSlow?: number;
 }
 
 export interface Thrall {
@@ -204,7 +235,15 @@ export interface Thrall {
 
 export interface Dash {
   unitId: number;
-  kind: 'akaliE1' | 'akaliE2' | 'akaliR1' | 'akaliR2';
+  kind:
+    | 'akaliE1'
+    | 'akaliE2'
+    | 'akaliR1'
+    | 'akaliR2'
+    | 'tristanaW'
+    | 'ornnE'
+    | 'ornnR2'
+    | 'knockback';
   rank: number;
   a: Point;
   b: Point;
@@ -465,10 +504,31 @@ export class Game implements BotHost {
     return event;
   }
 
-  // Exact League of Legends vision including Twilight Shroud invisibility & Turret True Sight
+  // Exact League of Legends vision including Twilight Shroud invisibility, Summoner's Rift brush stealth & Turret True Sight
   visible(team: number, u: Unit) {
     if (team === u.team || u.structure) return true;
     if (u.invis && !this.revealedByTurret(team, u)) return false;
+    const b = brushAt(u);
+    if (b >= 0) {
+      if (this.revealedByTurret(team, u)) return true;
+      if (
+        this.zones.some(
+          (z) =>
+            (z.kind === 'vision' || z.kind === 'shrine') &&
+            z.team === team &&
+            near(z, u, z.radius),
+        )
+      )
+        return true;
+      if (
+        this.missiles.some(
+          (m) => m.kind === 'hawk' && m.team === team && near(m.head, u, m.radius),
+        )
+      )
+        return true;
+      if (this.units.some((a) => a.alive && a.team === team && brushAt(a) === b)) return true;
+      return this.tick < u.brushRevealUntil && this.hasVision(team, u);
+    }
     return this.hasVision(team, u);
   }
 
@@ -603,7 +663,25 @@ export class Game implements BotHost {
       u.eCharges = 1;
       u.eRecharge = u.rechargeTicks(2);
     }
+    // Olaf R Ragnarok passively grants +10/20/30 Armor & MR
+    if (u.hero === 'hogan' && i === 3) u.rebuild();
     return true;
+  }
+
+  private cancelBoltonR(u: Unit) {
+    if (u.hero !== 'bolton' || u.rBarrageShots <= 0) return;
+    if (u.rBarrageFired === 0) u.cooldowns[3] = Math.round(u.cooldowns[3] * 0.5);
+    u.rBarrageShots = 0;
+    u.rBarrageUntil = 0;
+  }
+
+  private cancelBoltonQ(u: Unit, refundMana = true) {
+    if (u.hero !== 'bolton' || u.qChargeAt < 0) return;
+    u.qChargeAt = -1;
+    if (refundMana) {
+      u.mana = Math.min(u.resourceMax, u.mana + Math.round(u.skillCost(0) * 0.5));
+    }
+    u.cooldowns[0] = u.cooldown(0);
   }
 
   private command(u: Unit, c: Command) {
@@ -630,11 +708,18 @@ export class Game implements BotHost {
       u.walk = pt(0, 0);
       return;
     }
-    if (u.stasis > 0 || u.charm > 0) return;
+    if (u.stasis > 0) return;
+    // Olaf R Ragnarok can be cast while CC'd (including charmed/stunned) to cleanse all disables!
+    if (c.type === 'cast' && u.hero === 'hogan' && c.index === 3) {
+      this.cast(u, c.index, c);
+      return;
+    }
+    if (u.charm > 0 || u.wBreathTicks > 0) return;
     if (c.type === 'cast') {
       this.cast(u, c.index, c);
       return;
     }
+    if (u.hero === 'bolton' && u.rBarrageShots > 0) this.cancelBoltonR(u);
     if (c.type === 'walk') {
       u.stop();
       u.walk = pt(c.x, c.z);
@@ -655,14 +740,14 @@ export class Game implements BotHost {
       u.target = foe.id;
       return;
     }
-    if (c.type === 'recall' && !u.casting && !u.stun && !u.silence) {
+    if (c.type === 'recall' && !u.casting && !u.stun && !u.silence && u.qChargeAt < 0) {
       u.beginRecall();
       return;
     }
     u.stop();
     if (c.type === 'move' || c.type === 'attackMove') {
       u.attackMove = c.type === 'attackMove';
-      u.path = findPath(u, c);
+      u.path = findPath(u, c, u.team);
     }
     if (c.type === 'stop') u.hold = true;
   }
@@ -1061,6 +1146,10 @@ export class Game implements BotHost {
 
   trade(u: Unit, i: number, type: 'buy' | 'sell') {
     if (!u.canShop || !validCommand({ type, index: i })) return false;
+    // Ornn Living Forge: outside base while alive, only forge non-consumables (cannot sell)
+    if (u.alive && !u.inBase) {
+      if (type === 'sell' || gear[i].tier === 'consumable') return false;
+    }
     if (type === 'buy') {
       const choice = purchase(u.items, i);
       if (choice.blocked || u.gold < choice.cost) return false;
@@ -1106,10 +1195,13 @@ export class Game implements BotHost {
       return true;
     }
 
-    if (u.stun > 0 || u.charm > 0) return false;
+    if (u.stun > 0 || u.charm > 0 || u.wBreathTicks > 0) return false;
     if (item.active === 'zhonyas') {
       u.itemCds[slot] = (item.activeCd ?? 120) * HZ;
       this.interrupt(u);
+      u.wBreathTicks = 0;
+      u.eSpinTicks = 0;
+      u.eSpinHits = {};
       u.stasis = Math.round(2.5 * HZ);
       this.effect('stasis', u, u, u.stasis);
       return true;
@@ -1133,31 +1225,43 @@ export class Game implements BotHost {
     point: Point,
     range: number,
     allowSelf = false,
+    opts: { allyOnly?: boolean; allyCastable?: boolean; anyEnemy?: boolean; turrets?: boolean } = {},
   ): Unit | undefined {
     let best: Unit | undefined;
     let bestDist = Infinity;
-    if (allowSelf && near(u, point, 190)) return u;
-    for (const v of this.heroes) {
-      if (!v.alive || v.stasis || v.team === u.team || !this.visible(u.team, v)) continue;
-      if (!near(u, v, range + u.radius + v.radius)) continue;
+    if (allowSelf && !opts.allyOnly && !opts.allyCastable && near(u, point, 190)) return u;
+    const pool = opts.anyEnemy || opts.turrets ? this.units : this.heroes;
+    const valid = (v: Unit) => {
+      if (!v.alive || v.stasis) return false;
+      if (opts.allyOnly) return v.kind === 'hero' && v.team === u.team;
+      if (opts.allyCastable)
+        return v.kind === 'hero' && (v.team === u.team || this.visible(u.team, v));
+      if (v.team === u.team || !this.visible(u.team, v)) return false;
+      if (v.structure) return !!opts.turrets && v.kind === 'tower' && !this.locked(v);
+      return opts.anyEnemy ? true : v.kind === 'hero';
+    };
+    const inRange = (v: Unit) => near(u, v, range + u.radius + v.radius);
+    for (const v of pool) {
+      if (!valid(v) || !inRange(v)) continue;
       const d = dist2(point, v);
-      if (d < bestDist && d <= 420 * 420) {
-        bestDist = d;
+      // Slightly prefer champions over minions/turrets when near cursor
+      const score = d + (v.kind === 'hero' ? 0 : 90 * 90);
+      if (d <= 420 * 420 && score < bestDist) {
+        bestDist = score;
         best = v;
       }
     }
-    // Fallback: if player clicked directly at an out-of-snap angle, pick nearest enemy champ in range
     if (!best) {
-      for (const v of this.heroes) {
-        if (!v.alive || v.stasis || v.team === u.team || !this.visible(u.team, v)) continue;
-        if (!near(u, v, range + u.radius + v.radius)) continue;
-        const d = dist2(point, v);
+      for (const v of pool) {
+        if (!valid(v) || !inRange(v)) continue;
+        const d = dist2(point, v) + (v.kind === 'hero' ? 0 : 180 * 180);
         if (d < bestDist) {
           bestDist = d;
           best = v;
         }
       }
     }
+    if (!best && allowSelf) return u;
     return best;
   }
 
@@ -1186,21 +1290,28 @@ export class Game implements BotHost {
     const a = pos(u);
     let targetId = -1;
     let b = pos(u);
+    const effRange =
+      u.hero === 'connie' && (i === 2 || i === 3) ? u.effectiveRange : s.range;
     if (s.shape === 'target') {
-      const target = this.pickTargetChampion(u, point, s.range, s.selfCastable);
+      const target = this.pickTargetChampion(u, point, effRange, s.selfCastable, {
+        allyOnly: s.allyOnly,
+        allyCastable: s.allyCastable,
+        anyEnemy: (u.hero === 'connie' && (i === 2 || i === 3)) || (u.hero === 'hogan' && i === 2),
+        turrets: s.turretTargetable,
+      });
       if (!target) return;
       targetId = target.id;
       b = pos(target);
     } else if (s.shape !== 'self') {
       if (s.shape === 'line' && near(a, point, 2)) return;
-      // Ashe E (Hawkshot) flies to the exact target point and stops there to illuminate the area
-      if (u.hero === 'fee' && i === 2) {
+      // Ashe E (Hawkshot) & Olaf Q (Undertow) land at the cursor position (clamped to min/max range in resolve)
+      if ((u.hero === 'fee' && i === 2) || (u.hero === 'hogan' && i === 0)) {
         b = pos(point);
       } else {
         b = towards(
           u,
           point,
-          s.range >= 9000 ? 22000 : s.range,
+          effRange >= 9000 ? 22000 : effRange,
           s.shape === 'line' || s.shape === 'cone',
         );
       }
@@ -1212,6 +1323,42 @@ export class Game implements BotHost {
       u.eCharges = Math.max(0, u.eCharges - 1);
       if (u.eRecharge <= 0) u.eRecharge = u.rechargeTicks(i);
     }
+    // Bolton Q1 (Arcanopulse) starts charging and puts Q on cooldown only when fired/cancelled!
+    if (u.hero === 'bolton' && i === 0) {
+      if (h.resource !== 'none') u.mana = Math.max(0, u.mana - u.skillCost(i));
+      this.triggerSpellblade(u);
+      u.qChargeAt = this.tick;
+      u.cancelAttack();
+      u.hold = false;
+      u.recall = 0;
+      if (!near(a, b, 0)) {
+        u.dx = b.x - a.x;
+        u.dz = b.z - a.z;
+      }
+      this.effect('cast', u, u, 0, a, b).primaryCast = true;
+      return;
+    }
+
+    // Bolton R1 (Rite of the Arcane) enters anchored artillery stance for 10s with 4/5/6 shots!
+    if (u.hero === 'bolton' && i === 3) {
+      const rank = Math.max(1, u.ranks[3]);
+      u.cooldowns[3] = u.cooldown(3);
+      if (h.resource !== 'none') u.mana = Math.max(0, u.mana - u.skillCost(3));
+      this.triggerSpellblade(u);
+      u.stop();
+      u.rBarrageShots = [4, 5, 6][rank - 1];
+      u.rBarrageUntil = this.tick + 10 * HZ;
+      u.rBarrageNext = this.tick + Math.round(0.5 * HZ);
+      u.rBarrageHits = 0;
+      u.rBarrageFired = 0;
+      if (!near(a, b, 0)) {
+        u.dx = b.x - a.x;
+        u.dz = b.z - a.z;
+      }
+      this.effect('cast', u, u, 3, a, b).primaryCast = true;
+      return;
+    }
+
     u.cooldowns[i] = u.cooldown(i);
     if (h.resource !== 'none') u.mana = Math.max(0, u.mana - u.skillCost(i));
     this.triggerSpellblade(u);
@@ -1242,12 +1389,19 @@ export class Game implements BotHost {
       u.dz = b.z - a.z;
     }
 
-    const cast: Cast = { index: i, a, b, targetId, castMs: s.castMs, echo };
-    if (s.castMs <= 0) {
+    // Exact LoL dynamic AS-scaled cast times for Tristana E (windupMs) and Olaf E
+    const castMs =
+      u.hero === 'connie' && i === 2
+        ? u.windupMs
+        : u.hero === 'hogan' && i === 2
+          ? Math.max(150, Math.round(250 - u.bonusAsPct * 0.4))
+          : s.castMs;
+    const cast: Cast = { index: i, a, b, targetId, castMs, echo };
+    if (castMs <= 0) {
       this.resolve(u, cast);
       return;
     }
-    const windupTicks = Math.max(1, Math.round(s.castMs / STEP));
+    const windupTicks = Math.max(1, Math.round(castMs / STEP));
     u.casting = cast;
     this.animate(u, windupTicks, 5);
   }
@@ -1293,7 +1447,7 @@ export class Game implements BotHost {
     if (u.hero === 'efrigid' && i === 2 && u.clawId >= 0) {
       const claw = this.missiles.find((m) => m.id === u.clawId);
       if (claw) {
-        const dest = clearTrees(pos(claw.head));
+        const dest = clearTrees(pos(claw.head), u.team);
         u.x = dest.x;
         u.z = dest.z;
         u.stop();
@@ -1314,9 +1468,81 @@ export class Game implements BotHost {
     }
     if (u.hero === 'masamune' && i === 3 && u.r2Until > this.tick && this.tick >= u.r2ReadyAt) {
       u.r2Until = 0;
-      const dest = clearTrees(towards(u, point, MASAMUNE_R2_RANGE, true));
+      const dest = clearTrees(towards(u, point, MASAMUNE_R2_RANGE, true), u.team);
       this.startDash(u, 'akaliR2', rank, dest, 3000);
       this.effect('cast', u, u, 3, pos(u), dest);
+      return;
+    }
+    if (u.hero === 'leif' && i === 3 && u.ramId >= 0 && !u.ramRedirected) {
+      u.ramRedirected = true;
+      const dest = clearTrees(towards(u, point, 350, true), u.team);
+      this.startDash(u, 'ornnR2', rank, dest, 1050);
+      this.effect('cast', u, u, 3, pos(u), dest);
+      return;
+    }
+    if (u.hero === 'bolton' && i === 0 && u.qChargeAt >= 0) {
+      const range = u.boltonQRange(this.tick);
+      u.qChargeAt = -1;
+      u.cooldowns[0] = u.cooldown(0);
+      const a = pos(u);
+      const targetPt = near(a, point, 2)
+        ? u.dx || u.dz
+          ? pt(a.x + u.dx, a.z + u.dz)
+          : pt(a.x + 100, a.z)
+        : point;
+      const b = towards(a, targetPt, range, true);
+      u.dx = b.x - a.x;
+      u.dz = b.z - a.z;
+      u.cancelAttack();
+      const castMs = heroes.bolton.skills[0].castMs; // Exact 528ms firing windup!
+      u.casting = { index: 0, a, b, targetId: -1, castMs, recast: true, range };
+      this.animate(u, Math.max(1, Math.round(castMs / STEP)), 5);
+      return;
+    }
+    if (
+      u.hero === 'bolton' &&
+      i === 3 &&
+      u.rBarrageShots > 0 &&
+      u.rBarrageUntil > this.tick &&
+      this.tick >= u.rBarrageNext
+    ) {
+      u.rBarrageShots--;
+      u.rBarrageFired++;
+      u.rBarrageNext = this.tick + Math.round(0.5 * HZ);
+      const dest = towards(u, point, 5000);
+      u.dx = dest.x - u.x;
+      u.dz = dest.z - u.z;
+      this.zones.push({
+        id: this.nextEntityId++,
+        kind: 'arcaneBarrage',
+        fromId: u.id,
+        team: u.team,
+        x: dest.x,
+        z: dest.z,
+        radius: 200,
+        until: this.tick + Math.round(0.627 * HZ), // Exact LoL 0.627s barrage delay!
+        nextTick: 0,
+        damage: Math.round([180, 230, 280][rank - 1] + u.ap * 0.4),
+        slowPct: 0,
+        targetId: -1,
+        rank,
+      });
+      this.zones.push({
+        id: this.nextEntityId++,
+        kind: 'vision',
+        fromId: u.id,
+        team: u.team,
+        x: dest.x,
+        z: dest.z,
+        radius: 500,
+        until: this.tick + 2 * HZ,
+        nextTick: 0,
+        damage: 0,
+        slowPct: 0,
+        targetId: -1,
+      });
+      this.effect('cast', u, u, 3, pos(u), dest).primaryCast = false;
+      if (u.rBarrageShots <= 0) u.rBarrageUntil = 0;
     }
   }
 
@@ -1345,7 +1571,7 @@ export class Game implements BotHost {
       if (u.hero === 'lancelot') u.cooldowns[3] = 5 * HZ;
       return;
     }
-    this.effect('cast', u, u, index, a, target ?? b).primaryCast = !isEcho;
+    this.effect('cast', u, u, index, a, target ?? b).primaryCast = !isEcho && !c.recast;
 
     // ================= FEE (ASHE) =================
     if (u.hero === 'fee') {
@@ -1605,7 +1831,10 @@ export class Game implements BotHost {
       }
       if (index === 2) {
         // E1: Shuriken Flip — flip backward 250 units & fire shuriken forward
-        const back = clearTrees(towards(a, pt(a.x - (b.x - a.x), a.z - (b.z - a.z)), 250, true));
+        const back = clearTrees(
+          towards(a, pt(a.x - (b.x - a.x), a.z - (b.z - a.z)), 250, true),
+          u.team,
+        );
         this.startDash(u, 'akaliE1', rank, back, 1100);
         this.missiles.push({
           id: this.nextEntityId++,
@@ -1630,6 +1859,7 @@ export class Game implements BotHost {
         // R1: Perfect Execution — dash through target enemy champion, unlock R2 after 2.5s
         const dest = clearTrees(
           towards(a, target, length(target.x - a.x, target.z - a.z) + 180, true),
+          u.team,
         );
         u.r2ReadyAt = this.tick + Math.round(2.5 * HZ);
         u.r2Until = this.tick + 10 * HZ;
@@ -1730,6 +1960,312 @@ export class Game implements BotHost {
           slowPct,
           targetId: -1,
         });
+        return;
+      }
+    }
+
+    // ================= CONNIE (TRISTANA) =================
+    if (u.hero === 'connie') {
+      if (index === 0) {
+        // Q: Rapid Fire — +60..120% Attack Speed for 7s
+        u.asBuff = Math.max(u.asBuff, 7 * HZ);
+        u.asBuffPct = [60, 75, 90, 105, 120][r];
+        u.rebuild();
+        return;
+      }
+      if (index === 1) {
+        // W: Rocket Jump — 900-range leap at 1100 u/s; landing deals magic dmg + 60% slow
+        const dest = clearTrees(towards(a, b, 900), u.team);
+        this.startDash(u, 'tristanaW', rank, dest, 1100);
+        return;
+      }
+      if (index === 2 && target) {
+        // E: Explosive Charge — attach 4s stacking bomb to enemy unit or turret
+        this.missiles.push({
+          id: this.nextEntityId++,
+          fromId: u.id,
+          team: u.team,
+          skillIndex: 2,
+          rank,
+          kind: 'explosiveCharge',
+          a: pos(a),
+          b: pos(target),
+          head: pos(a),
+          speed: 2400,
+          radius: 40,
+          traveled: 0,
+          maxRange: 1400,
+          hit: new Set(),
+          groupId: 0,
+          targetId: target.id,
+        });
+        return;
+      }
+      if (index === 3 && target) {
+        // R: Buster Shot — heavy knockback boulder blast
+        this.missiles.push({
+          id: this.nextEntityId++,
+          fromId: u.id,
+          team: u.team,
+          skillIndex: 3,
+          rank,
+          kind: 'busterShot',
+          a: pos(a),
+          b: pos(target),
+          head: pos(a),
+          speed: 2000,
+          radius: 70,
+          traveled: 0,
+          maxRange: 1400,
+          hit: new Set(),
+          groupId: 0,
+          targetId: target.id,
+        });
+        return;
+      }
+    }
+
+    // ================= LEIF (ORNN) =================
+    if (u.hero === 'leif') {
+      if (index === 0) {
+        // Q: Volcanic Rupture — magma fissure line + delayed magma pillar
+        this.missiles.push({
+          id: this.nextEntityId++,
+          fromId: u.id,
+          team: u.team,
+          skillIndex: 0,
+          rank,
+          kind: 'volcanicFissure',
+          a: pos(a),
+          b: pos(b),
+          head: pos(a),
+          speed: 1800,
+          radius: 65,
+          traveled: 0,
+          maxRange: 800,
+          hit: new Set(),
+          groupId: 0,
+        });
+        return;
+      }
+      if (index === 1) {
+        // W: Bellows Breath — 0.75s (15 ticks) Unstoppable march breathing 5 ticks of % max HP flame + Brittle
+        const dx = b.x - a.x,
+          dz = b.z - a.z;
+        u.stop();
+        u.wBreathTicks = 15;
+        u.wBreathDx = dx || dz ? dx : u.dx || u.dz ? u.dx : 100;
+        u.wBreathDz = dx || dz ? dz : u.dx || u.dz ? u.dz : 0;
+        u.unstoppable = Math.max(u.unstoppable, 15);
+        return;
+      }
+      if (index === 2) {
+        // E: Searing Charge — 650u charge at 1600 u/s; terrain/structure/pillar collision -> 360u knockup!
+        const dest = towards(a, b, 650, true);
+        this.startDash(u, 'ornnE', rank, dest, 1600);
+        return;
+      }
+      if (index === 3) {
+        // R1: Call of the Forge God — elemental magma ram stampedes from 2550u away back toward Leif!
+        const start = towards(a, b, 2550, true);
+        const mId = this.nextEntityId++;
+        u.ramId = mId;
+        u.ramRedirected = false;
+        this.missiles.push({
+          id: mId,
+          fromId: u.id,
+          team: u.team,
+          skillIndex: 3,
+          rank,
+          kind: 'forgeRamIn',
+          a: start,
+          b: pos(a),
+          head: pos(start),
+          speed: 550,
+          radius: 170,
+          traveled: 0,
+          maxRange: 3000,
+          hit: new Set(),
+          groupId: 0,
+        });
+        return;
+      }
+    }
+
+    // ================= YAN (ZILEAN) =================
+    if (u.hero === 'yan') {
+      if (index === 0) {
+        // Q: Time Bomb — lobs bomb to point; sticks to closest unit & explodes after 3s (double bomb = instant stun!)
+        this.missiles.push({
+          id: this.nextEntityId++,
+          fromId: u.id,
+          team: u.team,
+          skillIndex: 0,
+          rank,
+          kind: 'timeBomb',
+          a: pos(a),
+          b: pos(b),
+          head: pos(a),
+          speed: 2000,
+          radius: 120,
+          traveled: 0,
+          maxRange: Math.max(10, length(b.x - a.x, b.z - a.z)),
+          hit: new Set(),
+          groupId: 0,
+        });
+        return;
+      }
+      if (index === 1) {
+        // W: Rewind — instantly reduce Q and E remaining cooldowns by 10 seconds!
+        u.cooldowns[0] = Math.max(0, u.cooldowns[0] - 10 * HZ);
+        u.cooldowns[2] = Math.max(0, u.cooldowns[2] - 10 * HZ);
+        return;
+      }
+      if (index === 2 && target) {
+        // E: Time Warp — 40%..99% MS haste on ally/self OR slow on enemy for 2.5s
+        const pct = [40, 55, 70, 85, 99][r];
+        const dur = Math.round(2.5 * HZ);
+        if (target.team === u.team) {
+          target.msBuff = Math.max(target.msBuff, dur);
+          target.msBuffPct = Math.max(target.msBuffPct, pct);
+          if (target !== u) {
+            target.aidLog[u.id] = this.tick;
+            this.triggerSupportBuffs(u, target, 0, 0, false);
+          }
+        } else {
+          this.applyCC(target, 'slow', dur, pct);
+        }
+        return;
+      }
+      if (index === 3 && target && target.team === u.team) {
+        // R: Chronoshift — 5s death-defying hourglass rune (2s stasis + revive heal!)
+        target.chronoUntil = this.tick + 5 * HZ;
+        target.chronoFrom = u.id;
+        target.chronoRank = rank;
+        if (target !== u) target.aidLog[u.id] = this.tick;
+        return;
+      }
+    }
+
+    // ================= HOGAN (OLAF) =================
+    if (u.hero === 'hogan') {
+      if (index === 0) {
+        // Q: Undertow — throw piercing axe 425..1000u, slow + 20% armor shred, drops pickup axe for 8s
+        u.qThrowTick = this.tick;
+        const dist = Math.max(425, Math.min(1000, length(b.x - a.x, b.z - a.z)));
+        const dest = towards(a, b, dist, true);
+        this.missiles.push({
+          id: this.nextEntityId++,
+          fromId: u.id,
+          team: u.team,
+          skillIndex: 0,
+          rank,
+          kind: 'undertowAxe',
+          a: pos(a),
+          b: dest,
+          head: pos(a),
+          speed: 1600,
+          radius: 90,
+          traveled: 0,
+          maxRange: dist,
+          hit: new Set(),
+          groupId: 0,
+        });
+        return;
+      }
+      if (index === 1) {
+        // W: Tough It Out — AA reset + 50..90% AS for 5s + missing-HP shield for 2.5s
+        u.attackMs = 0;
+        u.asBuff = Math.max(u.asBuff, 5 * HZ);
+        u.asBuffPct = [50, 60, 70, 80, 90][r];
+        const shieldAmt = Math.round([10, 40, 70, 100, 130][r] + (u.max - u.hp) * 0.175);
+        this.shieldUnit(u, u, shieldAmt, Math.round(2.5 * HZ));
+        u.rebuild();
+        return;
+      }
+      if (index === 2 && target) {
+        // E: Reckless Swing — True Damage cleave costing 30% dmg as HP (refunded on kill!)
+        const dmg = Math.round([70, 115, 160, 205, 250][r] + u.power * 0.5);
+        const hpCost = Math.round(dmg * 0.3);
+        const paid = Math.min(Math.max(0, u.hp - 1), hpCost);
+        u.hp -= paid;
+        this.dealDamage(u, target, dmg, 'true', { spell: true });
+        if (!target.alive && u.alive) u.hp = Math.min(u.max, u.hp + paid);
+        if (target.kind === 'hero' && u.ragTicks > 0) {
+          u.ragTicks = Math.max(u.ragTicks, Math.round(2.5 * HZ));
+          u.unstoppable = Math.max(u.unstoppable, u.ragTicks);
+        }
+        u.rebuild();
+        return;
+      }
+      if (index === 3) {
+        // R: Ragnarok — cleanse all CC, Unstoppable 3s, bonus AD & burst MS
+        u.clearSlows();
+        u.stun = u.root = u.silence = u.charm = 0;
+        u.ragTicks = 3 * HZ;
+        u.ragRank = rank;
+        u.unstoppable = Math.max(u.unstoppable, 3 * HZ);
+        u.msBuff = Math.max(u.msBuff, HZ);
+        u.msBuffPct = Math.max(u.msBuffPct, [20, 45, 70][r]);
+        u.rebuild();
+        return;
+      }
+    }
+
+    // ================= BOLTON (XERATH) =================
+    if (u.hero === 'bolton') {
+      if (index === 0 && c.recast) {
+        // Q2: Arcanopulse — instant piercing lightning beam after 0.528s cast!
+        const dmg = Math.round([70, 110, 150, 190, 230][r] + u.ap * 0.85);
+        for (const v of this.units) {
+          if (!v.alive || v.stasis || v.team === u.team || v.structure) continue;
+          if (!segmentHits(a, b, v, 100 + v.radius)) continue;
+          this.dealDamage(u, v, dmg, 'magic', { spell: true });
+        }
+        return;
+      }
+      if (index === 1) {
+        // W: Eye of Destruction — 0.528s delayed lightning blast (center +66.7% dmg & heavy slow!)
+        const outer = Math.round([60, 95, 130, 165, 200][r] + u.ap * 0.6);
+        const center = Math.round(outer * 1.667);
+        this.zones.push({
+          id: this.nextEntityId++,
+          kind: 'eyeOfDestruction',
+          fromId: u.id,
+          team: u.team,
+          x: b.x,
+          z: b.z,
+          radius: 275,
+          until: this.tick + Math.round(0.528 * HZ), // Exact LoL 0.528s delay!
+          nextTick: 0,
+          damage: outer,
+          slowPct: 25,
+          targetId: -1,
+          rank,
+          centerDamage: center,
+          centerSlow: [60, 65, 70, 75, 80][r],
+        });
+        return;
+      }
+      if (index === 2) {
+        // E: Shocking Orb — lightning stun orb (0.75s..2.25s scaling with distance!)
+        this.missiles.push({
+          id: this.nextEntityId++,
+          fromId: u.id,
+          team: u.team,
+          skillIndex: 2,
+          rank,
+          kind: 'shockingOrb',
+          a: pos(a),
+          b: pos(b),
+          head: pos(a),
+          speed: 1400,
+          radius: 60,
+          traveled: 0,
+          maxRange: 1125,
+          hit: new Set(),
+          groupId: 0,
+        });
       }
     }
   }
@@ -1760,11 +2296,113 @@ export class Game implements BotHost {
     this.applyCC(v, 'slow', 2 * HZ, empowered ? baseSlow * 2 : baseSlow);
   }
 
+  private addExplosiveStack(connie: Unit, target: Unit) {
+    const bomb = this.zones.find(
+      (z) =>
+        z.kind === 'explosiveBomb' &&
+        z.fromId === connie.id &&
+        z.targetId === target.id &&
+        z.until > 0,
+    );
+    if (!bomb) return;
+    bomb.stacks = (bomb.stacks ?? 0) + 1;
+    if (bomb.stacks >= 4) {
+      this.detonateExplosiveBomb(connie, bomb);
+      bomb.until = 0;
+    }
+  }
+
+  private detonateExplosiveBomb(connie: Unit, bomb: Zone) {
+    const target = this.get(bomb.targetId);
+    const center = target ? pos(target) : pt(bomb.x, bomb.z);
+    const r = Math.max(0, (bomb.rank ?? 1) - 1);
+    const stacks = Math.min(4, bomb.stacks ?? 0);
+    const base =
+      [60, 70, 80, 90, 100][r] +
+      connie.bonusAd * [1.0, 1.1, 1.2, 1.3, 1.4][r] +
+      connie.ap * 0.5;
+    const mult = (1 + 0.3 * stacks) * (1 + 0.0075 * connie.critChance);
+    const dmg = Math.round(base * mult);
+    const blastRadius = target?.kind === 'tower' ? 600 : 300;
+    if (target?.alive && target.kind === 'tower') {
+      this.dealDamage(connie, target, dmg, 'physical', { spell: true, siegeSpell: true });
+    }
+    for (const v of this.units) {
+      if (!v.alive || v.stasis || v.team === connie.team || v.structure) continue;
+      if (!near(center, v, blastRadius + v.radius)) continue;
+      this.dealDamage(connie, v, dmg, 'physical', { spell: true });
+    }
+    // Fully stacked Explosive Charge on an enemy champion resets W (Rocket Jump)!
+    if (stacks >= 4 && target?.kind === 'hero') {
+      connie.cooldowns[1] = 0;
+    }
+    this.effect('cast', connie, target ?? connie, 2, pos(connie), center).landing = true;
+  }
+
+  private detonateTimeBomb(yan: Unit, bomb: Zone, stun: boolean) {
+    const host = bomb.targetId >= 0 ? this.get(bomb.targetId) : undefined;
+    const center = host?.alive ? pos(host) : pt(bomb.x, bomb.z);
+    const r = Math.max(0, (bomb.rank ?? 1) - 1);
+    const stunTicks = Math.round([1.1, 1.2, 1.3, 1.4, 1.5][r] * HZ);
+    for (const v of this.units) {
+      if (!v.alive || v.stasis || v.team === yan.team || v.structure) continue;
+      if (!near(center, v, bomb.radius + v.radius)) continue;
+      this.dealDamage(yan, v, bomb.damage, 'magic', { spell: true });
+      if (stun) this.applyCC(v, 'stun', stunTicks);
+    }
+    this.effect('cast', yan, yan, 0, pos(yan), center).landing = true;
+  }
+
+  private canDisplace(v: Unit) {
+    return (
+      v.alive &&
+      !v.structure &&
+      v.unstoppable === 0 &&
+      v.speed > 0 &&
+      !(v.kind === 'monster' && !!v.monsterKind && monsters[v.monsterKind].epic)
+    );
+  }
+
+  private procBrittle(ornn: Unit | undefined, v: Unit, knockbackFrom?: Unit) {
+    if (!v.alive || v.stasis || v.brittle <= 0) return;
+    v.brittle = 0;
+    const src = ornn ?? this.get(v.brittleFrom);
+    if (src) {
+      const pct = 0.1 + ((src.level - 1) * 0.08) / 17; // 10%..18% max HP
+      let dmg = Math.round(v.max * pct);
+      if (v.kind === 'monster') dmg = Math.min(250, dmg);
+      this.dealDamage(src, v, dmg, 'magic', { spell: true });
+    }
+    if (knockbackFrom && this.canDisplace(v)) {
+      const away = clearTrees(
+        towards(v, pt(2 * v.x - knockbackFrom.x, 2 * v.z - knockbackFrom.z), 150, true),
+        v.team,
+      );
+      this.startDash(v, 'knockback', 1, away, 750);
+      v.stun = Math.max(v.stun, Math.round(0.35 * HZ));
+      this.interrupt(v);
+    }
+  }
+
+  private ornnTerrainHit(u: Unit, p: Point): Zone | undefined {
+    if (Math.abs(p.x) >= LIMIT - 25 || Math.abs(p.z) >= LIMIT - 25) return { id: -1 } as Zone;
+    if (inWall(p, u.pathRadius, u.team)) return { id: -1 } as Zone;
+    for (const b of this.buildings) {
+      if (b.alive && near(p, b, b.radius + u.pathRadius + 10)) return { id: -1 } as Zone;
+    }
+    for (const z of this.zones) {
+      if (z.kind === 'magmaPillar' && z.fromId === u.id && (z.readyAt ?? 0) <= this.tick) {
+        if (near(p, z, z.radius + u.pathRadius + 40)) return z;
+      }
+    }
+    return undefined;
+  }
+
   private advanceDashes() {
     this.dashes = this.dashes.filter((d) => {
       const u = this.get(d.unitId);
       if (!u?.alive || u.stasis > 0) {
-        if (u) clearTrees(u);
+        if (u) clearTrees(u, u.team);
         return false;
       }
       const last = pos(u);
@@ -1773,8 +2411,10 @@ export class Game implements BotHost {
       // Project onto walkable ground on landing. Pushing every intermediate
       // point out of a grove can pin the dash at the same tree forever.
       const next = towards(u, dest, step);
-      u.dx = next.x - u.x;
-      u.dz = next.z - u.z;
+      if (d.kind !== 'knockback') {
+        u.dx = next.x - u.x;
+        u.dz = next.z - u.z;
+      }
       u.x = next.x;
       u.z = next.z;
       const r = d.rank - 1;
@@ -1798,6 +2438,57 @@ export class Game implements BotHost {
         }
       }
 
+      if (d.kind === 'ornnE') {
+        const dmg = Math.round(
+          [80, 125, 170, 215, 260][r] + (u.bonusArmor + u.bonusMr) * 0.4,
+        );
+        for (const v of this.units) {
+          if (!v.alive || v.stasis || v.team === u.team || v.structure || d.hit.has(v.id)) continue;
+          if (!segmentHits(last, next, v, 110 + v.radius)) continue;
+          d.hit.add(v.id);
+          this.dealDamage(u, v, dmg, 'physical', { spell: true });
+        }
+        const hitTerrain = this.ornnTerrainHit(u, next);
+        if (hitTerrain) {
+          // Shatter Q magma pillar if hit, then trigger 360-unit shockwave + 1.25s knockup!
+          if (hitTerrain.id > 0) hitTerrain.until = 0;
+          clearTrees(u, u.team);
+          for (const v of this.units) {
+            if (!v.alive || v.stasis || v.team === u.team || v.structure) continue;
+            if (!near(u, v, 360 + v.radius)) continue;
+            if (!d.hit.has(v.id)) {
+              d.hit.add(v.id);
+              this.dealDamage(u, v, dmg, 'physical', { spell: true });
+            }
+            this.applyCC(v, 'stun', Math.round(1.25 * HZ));
+          }
+          this.effect('cast', u, u, 2, pos(u), pos(u)).landing = true;
+          return false;
+        }
+      }
+
+      if (d.kind === 'ornnR2' && u.ramId >= 0) {
+        const ram = this.missiles.find((m) => m.id === u.ramId && m.kind === 'forgeRamIn');
+        if (ram && near(u, ram.head, 280)) {
+          // Redirect incoming ram forward in Leif's headbutt direction!
+          const dx = d.b.x - d.a.x,
+            dz = d.b.z - d.a.z;
+          const dirX = dx || dz ? dx : u.dx || u.dz ? u.dx : 100;
+          const dirZ = dx || dz ? dz : u.dx || u.dz ? u.dz : 0;
+          const dirEnd = towards(ram.head, pt(ram.head.x + dirX, ram.head.z + dirZ), 2550, true);
+          ram.kind = 'forgeRamOut';
+          ram.a = pos(ram.head);
+          ram.b = dirEnd;
+          ram.speed = 1650;
+          ram.traveled = 0;
+          ram.maxRange = 2550;
+          ram.hit.clear();
+          ram.extra = 0;
+          u.ramId = -1;
+          this.effect('cast', u, u, 3, pos(u), dirEnd).landing = true;
+        }
+      }
+
       const arrived =
         d.kind === 'akaliE2'
           ? near(u, dest, u.radius + (this.get(d.targetId)?.radius ?? 65) + 30)
@@ -1810,7 +2501,20 @@ export class Game implements BotHost {
           if (target.kind === 'hero') this.spawnAssassinRing(u, target);
         }
       }
-      if (arrived) clearTrees(u);
+      if (arrived && d.kind === 'tristanaW') {
+        clearTrees(u, u.team);
+        const dmg = Math.round([70, 105, 140, 175, 210][r] + u.bonusAd * 0.75 + u.ap * 0.5);
+        const slowTicks = Math.round([1.0, 1.5, 2.0, 2.5, 3.0][r] * HZ);
+        for (const v of this.units) {
+          if (!v.alive || v.stasis || v.team === u.team || v.structure) continue;
+          if (!near(u, v, 350 + v.radius)) continue;
+          this.dealDamage(u, v, dmg, 'magic', { spell: true });
+          this.applyCC(v, 'slow', slowTicks, 60);
+          this.addExplosiveStack(u, v);
+        }
+        this.effect('cast', u, u, 1, d.a, pos(u)).landing = true;
+      }
+      if (arrived) clearTrees(u, u.team);
       return !arrived;
     });
   }
@@ -1845,10 +2549,128 @@ export class Game implements BotHost {
       const from = this.get(m.fromId);
       if (!from) return false;
       const last = pos(m.head);
+      // Targeted homing missiles & Ornn incoming ram track live destination
+      if ((m.kind === 'explosiveCharge' || m.kind === 'busterShot') && m.targetId !== undefined) {
+        const target = this.get(m.targetId);
+        if (!target?.alive || target.stasis) return false;
+        m.b = pos(target);
+      } else if (m.kind === 'forgeRamIn') {
+        if (from.alive) m.b = pos(from);
+        m.speed = Math.min(1250, m.speed + 25); // Smooth acceleration toward Leif!
+      }
       const step = Math.round(m.speed / HZ);
       m.head = towards(last, m.b, step);
       m.traveled += length(m.head.x - last.x, m.head.z - last.z);
       const r = m.rank - 1;
+
+      if (m.kind === 'explosiveCharge') {
+        const target = m.targetId !== undefined ? this.get(m.targetId) : undefined;
+        if (!target?.alive) return false;
+        if (!near(m.head, target, target.radius + 30)) return true;
+        // Replace any previous Explosive Charge from Connie
+        this.zones = this.zones.filter(
+          (z) => !(z.kind === 'explosiveBomb' && z.fromId === from.id),
+        );
+        this.zones.push({
+          id: this.nextEntityId++,
+          kind: 'explosiveBomb',
+          fromId: from.id,
+          team: m.team,
+          x: target.x,
+          z: target.z,
+          radius: target.kind === 'tower' ? 600 : 300,
+          until: this.tick + 4 * HZ,
+          nextTick: 0,
+          damage: 0,
+          slowPct: 0,
+          targetId: target.id,
+          rank: m.rank,
+          stacks: 0,
+        });
+        return false;
+      }
+
+      if (m.kind === 'busterShot') {
+        const target = m.targetId !== undefined ? this.get(m.targetId) : undefined;
+        if (!target?.alive) return false;
+        if (!near(m.head, target, target.radius + 45)) return true;
+        const dmg = Math.round([275, 325, 375][r] + from.bonusAd * 0.7 + from.ap);
+        const knockDist = [600, 800, 1000][r];
+        const stunTicks = Math.round([0.4, 0.55, 0.7][r] * HZ);
+        const origin = pos(from);
+        for (const v of this.units) {
+          if (!v.alive || v.stasis || v.team === m.team || v.structure) continue;
+          if (v.id !== target.id && !near(target, v, 200 + v.radius)) continue;
+          this.dealDamage(from, v, dmg, 'magic', { spell: true, ult: true });
+          this.addExplosiveStack(from, v);
+          if (v.alive && v.unstoppable === 0) {
+            this.applyCC(v, 'stun', stunTicks);
+            if (this.canDisplace(v)) {
+              const away = clearTrees(
+                towards(origin, v, length(v.x - origin.x, v.z - origin.z) + knockDist, true),
+                v.team,
+              );
+              this.startDash(v, 'knockback', m.rank, away, 1800);
+            }
+          }
+        }
+        this.effect('cast', from, target, 3, pos(from), pos(target)).landing = true;
+        return false;
+      }
+
+      if (m.kind === 'timeBomb') {
+        if (!near(m.head, m.b, 14)) return true;
+        // Attach to nearest unit within 120u (priority: already bombed -> enemy champ -> ally champ -> enemy unit -> ground)
+        let host: Unit | undefined;
+        let bestPri = 99;
+        let bestD = Infinity;
+        for (const v of this.units) {
+          if (!v.alive || v.stasis || v.structure || !near(m.head, v, 120 + v.radius)) continue;
+          const hasBomb = this.zones.some((z) => z.kind === 'timeBomb' && z.targetId === v.id);
+          const pri = hasBomb
+            ? 0
+            : v.kind === 'hero' && v.team !== m.team
+              ? 1
+              : v.kind === 'hero'
+                ? 2
+                : v.team !== m.team
+                  ? 3
+                  : 4;
+          const d = dist2(m.head, v);
+          if (pri < bestPri || (pri === bestPri && d < bestD)) {
+            bestPri = pri;
+            bestD = d;
+            host = v;
+          }
+        }
+        const dmg = Math.round([75, 115, 165, 230, 300][r] + from.ap * 0.9);
+        if (host) {
+          const existing = this.zones.find(
+            (z) => z.kind === 'timeBomb' && z.fromId === from.id && z.targetId === host.id && z.until > this.tick,
+          );
+          if (existing) {
+            // Double Time Bomb! Immediately detonate first bomb + AoE Stun!
+            this.detonateTimeBomb(from, existing, true);
+            existing.until = 0;
+          }
+        }
+        this.zones.push({
+          id: this.nextEntityId++,
+          kind: 'timeBomb',
+          fromId: from.id,
+          team: m.team,
+          x: host ? host.x : m.head.x,
+          z: host ? host.z : m.head.z,
+          radius: 350,
+          until: this.tick + 3 * HZ,
+          nextTick: 0,
+          damage: dmg,
+          slowPct: 0,
+          targetId: host ? host.id : -1,
+          rank: m.rank,
+        });
+        return false;
+      }
 
       if (m.kind === 'hawk') {
         if (near(m.head, m.b, 10)) {
@@ -1894,7 +2716,8 @@ export class Game implements BotHost {
         m.kind === 'volley' ||
         m.kind === 'shuriken' ||
         m.kind === 'crystalArrow' ||
-        m.kind === 'iceShard'
+        m.kind === 'iceShard' ||
+        m.kind === 'shockingOrb'
       ) {
         const first = this.firstImpact(m, last);
         targets = first ? [first] : [];
@@ -2037,10 +2860,102 @@ export class Game implements BotHost {
           this.dealDamage(from, v, dmg, 'magic', { spell: true });
           continue;
         }
+
+        if (m.kind === 'volcanicFissure') {
+          m.hit.add(v.id);
+          const dmg = Math.round([20, 45, 70, 95, 120][r] + from.power * 1.1);
+          this.dealDamage(from, v, dmg, 'physical', { spell: true });
+          this.applyCC(v, 'slow', 2 * HZ, 40);
+          if (v.kind === 'hero' && !m.extra) {
+            m.extra = 1;
+            const end = towards(m.a, m.b, Math.min(800, m.traveled + 175), true);
+            m.b = end;
+            m.maxRange = length(end.x - m.a.x, end.z - m.a.z);
+          }
+          continue;
+        }
+
+        if (m.kind === 'forgeRamIn' || m.kind === 'forgeRamOut') {
+          m.hit.add(v.id);
+          const dmg = Math.round([125, 175, 225][r] + from.ap * 0.2);
+          this.dealDamage(from, v, dmg, 'magic', { spell: true, ult: true });
+          if (m.kind === 'forgeRamIn') {
+            this.applyCC(v, 'slow', 2 * HZ, [40, 50, 60][r]);
+          } else {
+            const firstHit = (m.extra ?? 0) === 0;
+            if (v.kind === 'hero') m.extra = (m.extra ?? 0) + 1;
+            this.applyCC(v, 'stun', Math.round((firstHit ? 1.0 : 0.5) * HZ));
+          }
+          if (v.alive) {
+            v.brittle = Math.max(v.brittle, 3 * HZ);
+            v.brittleFrom = from.id;
+          }
+          continue;
+        }
+
+        if (m.kind === 'undertowAxe') {
+          m.hit.add(v.id);
+          const monsterBonus = v.kind === 'monster' ? [15, 25, 35, 45, 55][r] : 0;
+          const dmg = Math.round([60, 110, 160, 210, 260][r] + from.bonusAd + monsterBonus);
+          const slowPct = [25, 30, 35, 40, 45][r];
+          const slowDur = Math.round((1.5 + Math.min(1, m.maxRange / 1000)) * HZ);
+          this.dealDamage(from, v, dmg, 'physical', { spell: true });
+          this.applyCC(v, 'slow', slowDur, slowPct);
+          if (v.kind === 'hero') {
+            v.armorShred = Math.max(v.armorShred, 4 * HZ);
+            v.armorShredPct = Math.max(v.armorShredPct, 20);
+          }
+          continue;
+        }
+
+        if (m.kind === 'shockingOrb') {
+          const dmg = Math.round([70, 100, 130, 160, 190][r] + from.ap * 0.45);
+          const stunSec = 0.75 + 1.5 * Math.min(1, m.traveled / 1125);
+          this.dealDamage(from, v, dmg, 'magic', { spell: true });
+          this.applyCC(v, 'stun', Math.round(stunSec * HZ));
+          stop = true;
+          break;
+        }
       }
 
       const done = stop || near(m.head, m.b, 8) || m.traveled >= m.maxRange;
       if (done && m.kind === 'glacialClaw' && from.clawId === m.id) from.clawId = -1;
+      if (done && m.kind === 'forgeRamIn' && from.ramId === m.id) from.ramId = -1;
+      if (done && m.kind === 'volcanicFissure') {
+        const spot = clearTrees(pos(m.head));
+        this.zones.push({
+          id: this.nextEntityId++,
+          kind: 'magmaPillar',
+          fromId: from.id,
+          team: m.team,
+          x: spot.x,
+          z: spot.z,
+          radius: 75,
+          readyAt: this.tick + Math.round(1.125 * HZ), // Exact LoL 1.125s magma pillar eruption!
+          until: this.tick + Math.round(5.125 * HZ), // Persists 4.0s after eruption!
+          nextTick: 0,
+          damage: 0,
+          slowPct: 0,
+          targetId: -1,
+        });
+      }
+      if (done && m.kind === 'undertowAxe') {
+        const spot = clearTrees(pos(m.head), from.team);
+        this.zones.push({
+          id: this.nextEntityId++,
+          kind: 'droppedAxe',
+          fromId: from.id,
+          team: m.team,
+          x: spot.x,
+          z: spot.z,
+          radius: 125,
+          until: this.tick + 8 * HZ,
+          nextTick: 0,
+          damage: 0,
+          slowPct: 0,
+          targetId: -1,
+        });
+      }
       return !done;
     });
     if (spawned.length) this.missiles.push(...spawned);
@@ -2058,9 +2973,87 @@ export class Game implements BotHost {
     for (const h of this.heroes) if (h.hero === 'masamune') h.invis = false;
 
     this.zones = advanceEffects(this.zones, (z) => {
-      if (this.tick >= z.until) return false;
       const from = this.get(z.fromId);
-      if (z.kind === 'shroud' && from?.alive) {
+      if (z.kind === 'explosiveBomb') {
+        const host = this.get(z.targetId);
+        if (host?.alive) {
+          z.x = host.x;
+          z.z = host.z;
+        }
+        if (z.until <= 0) return false;
+        if (this.tick >= z.until || !host?.alive) {
+          if (from) this.detonateExplosiveBomb(from, z);
+          return false;
+        }
+        return true;
+      }
+      if (z.kind === 'timeBomb') {
+        const host = z.targetId >= 0 ? this.get(z.targetId) : undefined;
+        if (host?.alive) {
+          z.x = host.x;
+          z.z = host.z;
+        }
+        if (z.until <= 0) return false;
+        if (this.tick >= z.until || (z.targetId >= 0 && !host?.alive)) {
+          if (from) this.detonateTimeBomb(from, z, false);
+          return false;
+        }
+        return true;
+      }
+      if (z.kind === 'eyeOfDestruction') {
+        if (this.tick >= z.until) {
+          if (from) {
+            for (const v of this.units) {
+              if (!v.alive || v.stasis || v.team === z.team || v.structure) continue;
+              if (!near(z, v, z.radius + v.radius)) continue;
+              const center = near(z, v, 125 + v.radius);
+              this.dealDamage(from, v, center ? (z.centerDamage ?? z.damage) : z.damage, 'magic', {
+                spell: true,
+              });
+              this.applyCC(v, 'slow', Math.round(2.5 * HZ), center ? (z.centerSlow ?? 60) : z.slowPct);
+            }
+            this.effect('cast', from, from, 1, pos(from), pt(z.x, z.z)).landing = true;
+          }
+          return false;
+        }
+        return true;
+      }
+      if (z.kind === 'arcaneBarrage') {
+        if (this.tick >= z.until) {
+          if (from) {
+            const r = Math.max(0, (z.rank ?? 1) - 1);
+            const bonusPerHit = [20, 25, 30][r] + from.ap * 0.05;
+            const dmg = Math.round(z.damage + from.rBarrageHits * bonusPerHit);
+            let hitChamp = false;
+            for (const v of this.units) {
+              if (!v.alive || v.stasis || v.team === z.team || v.structure) continue;
+              if (!near(z, v, z.radius + v.radius)) continue;
+              this.dealDamage(from, v, dmg, 'magic', { spell: true, ult: true });
+              if (v.kind === 'hero') hitChamp = true;
+            }
+            if (hitChamp) from.rBarrageHits++;
+            this.effect('cast', from, from, 3, pos(from), pt(z.x, z.z)).landing = true;
+          }
+          return false;
+        }
+        return true;
+      }
+      if (this.tick >= z.until) return false;
+      if (z.kind === 'droppedAxe' && from?.alive) {
+        if (near(from, z, z.radius)) {
+          const minRem = Math.max(0, Math.round(2.5 * HZ) - (this.tick - from.qThrowTick));
+          from.cooldowns[0] = Math.min(from.cooldowns[0], minRem);
+          return false;
+        }
+      } else if (z.kind === 'magmaPillar' && (z.readyAt ?? 0) === this.tick) {
+        // Push colliding enemies off the erupting pillar
+        for (const v of this.units) {
+          if (!this.canDisplace(v) || v.stasis || !near(z, v, z.radius + v.pathRadius)) continue;
+          const out = clearTrees(towards(z, v, z.radius + v.pathRadius + 20, true), v.team);
+          v.x = out.x;
+          v.z = out.z;
+        }
+      } else if (z.kind === 'shroud' && from?.alive) {
         if (near(from, z, z.radius) && this.tick >= from.revealUntil) from.invis = true;
       } else if (z.kind === 'assassinRing' && from?.alive) {
         if (!near(from, z, z.radius)) {
@@ -2107,7 +3100,7 @@ export class Game implements BotHost {
         }
       }
       if (target) {
-        const next = clearTrees(towards(th, target, Math.round(300 / HZ)));
+        const next = clearTrees(towards(th, target, Math.round(300 / HZ)), th.team);
         th.x = next.x;
         th.z = next.z;
       }
@@ -2135,11 +3128,17 @@ export class Game implements BotHost {
     value = 0,
     sourceId = -1,
   ) {
-    if (!v.alive || v.structure || v.stasis > 0) return;
+    if (!v.alive || v.structure || v.stasis > 0 || v.unstoppable > 0) return;
+    // Ornn Brittle: immobilizing CC lasts +30% longer and consumes Brittle for % max HP magic damage!
+    const immobilize = kind === 'root' || kind === 'stun' || kind === 'charm';
+    const brittleBonus = immobilize && v.brittle > 0;
+    const rawTicks = brittleBonus ? Math.round(ticks * 1.3) : ticks;
     const dur =
       kind === 'slow'
-        ? Math.max(2, Math.round(ticks * (1 - v.tenacity / 100)))
-        : Math.max(Math.round(0.3 * HZ), Math.round(ticks * (1 - v.tenacity / 100)));
+        ? Math.max(2, Math.round(rawTicks * (1 - v.tenacity / 100)))
+        : Math.max(Math.round(0.3 * HZ), Math.round(rawTicks * (1 - v.tenacity / 100)));
+    if (brittleBonus) this.procBrittle(undefined, v);
+    if (!v.alive) return;
     if (kind === 'slow') {
       v.addSlow(value, dur);
       return;
@@ -2175,6 +3174,7 @@ export class Game implements BotHost {
     const final = Math.min(target.max - target.hp, Math.round(amt));
     if (final > 0) {
       target.hp += final;
+      if (target.hero === 'hogan') target.rebuild();
       this.effect('heal', source, target, final);
     }
     if (source !== target) {
@@ -2297,6 +3297,7 @@ export class Game implements BotHost {
       basic?: boolean;
       crit?: boolean;
       spell?: boolean;
+      siegeSpell?: boolean;
       ult?: boolean;
       pure?: boolean;
       elderTick?: boolean;
@@ -2304,7 +3305,7 @@ export class Game implements BotHost {
   ) {
     if (!v.alive || this.locked(v) || this.winner !== -1 || raw <= 0 || type === 'none') return 0;
     if (v.stasis > 0 && !opts.pure) return 0;
-    if (v.structure && opts.spell && !opts.basic) return 0;
+    if (v.structure && opts.spell && !opts.basic && !opts.siegeSpell) return 0;
 
     let amount = raw;
     // Jungle Companion (+25% damage vs neutral monsters)
@@ -2355,7 +3356,7 @@ export class Game implements BotHost {
           eff += (5 - v.plates) * 40;
           if (v.bulwarkUntil > this.tick) eff += v.bulwarkStacks * 45;
         }
-        if (v.armorShred > 0) eff *= 0.75;
+        if (v.armorShred > 0) eff *= 1 - (v.armorShredPct || 25) / 100;
         if (v.cleaverStacks > 0) eff *= 1 - v.cleaverStacks * 0.06;
         if (eff > 0 && u.kind === 'hero' && u.stats.armorPen > 0) eff *= 1 - u.stats.armorPen / 100;
         const mult = eff >= 0 ? 100 / (100 + eff) : 2 - 100 / (100 - eff);
@@ -2382,6 +3383,11 @@ export class Game implements BotHost {
     }
 
     let final = Math.max(1, Math.round(amount));
+
+    // Exact LoL brush combat reveal: attacking/damaging an enemy from brush reveals you for 4.5s!
+    if (u.kind === 'hero' && v.team !== u.team && brushAt(u) >= 0) {
+      u.brushRevealUntil = Math.max(u.brushRevealUntil, this.tick + Math.round(4.5 * HZ));
+    }
 
     // Champion aggro & item triggers on champion damage
     if (v.kind === 'hero' && u.kind === 'hero') {
@@ -2457,9 +3463,10 @@ export class Game implements BotHost {
     }
     if (hpDmg > 0) v.recall = 0;
 
-    // Life Steal (on basic attacks vs non-structures)
-    if (opts.basic && !v.structure && u.alive && u.stats.lifesteal > 0 && hpDmg > 0) {
-      let heal = (Math.min(v.hp, hpDmg) * u.stats.lifesteal) / 100;
+    // Life Steal (on basic attacks vs non-structures, including Olaf Berserker Rage passive!)
+    const ls = u.lifesteal;
+    if (opts.basic && !v.structure && u.alive && ls > 0 && hpDmg > 0) {
+      let heal = (Math.min(v.hp, hpDmg) * ls) / 100;
       if (u.grievous > 0) heal *= 0.6;
       const healAmt = Math.round(heal);
       const missing = u.max - u.hp;
@@ -2468,6 +3475,7 @@ export class Game implements BotHost {
       if (healAmt > applied && hasPassive(u.items, 'bloodthirster')) {
         u.overShield = Math.min(50 + u.level * 6, u.overShield + (healAmt - applied));
       }
+      if (u.hero === 'hogan' && applied > 0) u.rebuild();
     }
 
     // Thornmail reflection
@@ -2484,6 +3492,7 @@ export class Game implements BotHost {
     }
 
     v.hp = Math.max(0, v.hp - hpDmg);
+    if (v.hero === 'hogan' && v.alive && hpDmg > 0) v.rebuild();
     v.lastHit = this.tick;
     this.effect('hit', u, v, final, u, v, type, isCrit);
 
@@ -2498,6 +3507,28 @@ export class Game implements BotHost {
         // Complete this hit as lethal so defeat and bounties run exactly once.
         v.hp = 0;
       }
+    }
+
+    // Zilean R — Chronoshift: prevent lethal damage, enter 2.0s invulnerable Stasis, then revive!
+    if (v.hp === 0 && v.kind === 'hero' && !opts.pure && v.chronoUntil > this.tick) {
+      const yan = this.get(v.chronoFrom);
+      const r = Math.max(0, v.chronoRank - 1);
+      let reviveHp = [600, 850, 1100][r] + (yan?.ap ?? 0) * 2.0;
+      if (yan) reviveHp *= 1 + yan.stats.healShield / 100;
+      if (hasPassive(v.items, 'visage')) reviveHp *= 1.25;
+      v.hp = 1;
+      v.chronoUntil = 0;
+      this.interrupt(v);
+      v.wBreathTicks = 0;
+      v.eSpinTicks = 0;
+      v.eSpinHits = {};
+      v.clearSlows();
+      v.stun = v.root = v.silence = v.charm = v.grievous = v.redBurn = v.elderBurn = 0;
+      v.stasis = 2 * HZ;
+      v.chronoReviveAt = this.tick + 2 * HZ;
+      v.chronoReviveHp = Math.min(v.max, Math.round(reviveHp));
+      this.effect('stasis', yan ?? v, v, v.stasis);
+      return final;
     }
 
     // Outer Turret Plating check (5 plates of 1000 HP until 14:00)
@@ -2534,6 +3565,21 @@ export class Game implements BotHost {
     if (u.kind === 'hero' && u.hero === 'lancelot' && u.ranks[1] > 0 && u.courageStacks < 120) {
       u.courageStacks++;
       u.rebuild();
+    }
+    // Xerath Passive Mana Surge: unit kills reduce cooldown by 2.5s
+    if (u.kind === 'hero' && u.hero === 'bolton' && u.manaSurgeCd > 0) {
+      u.manaSurgeCd = Math.max(0, u.manaSurgeCd - Math.round(2.5 * HZ));
+    }
+    // Tristana E Passive: enemies killed by basic attacks explode for 45..105 (+25% AP) magic damage!
+    if (u.kind === 'hero' && u.hero === 'connie' && opts.basic && !v.structure && u.ranks[2] > 0) {
+      const r = u.ranks[2] - 1;
+      const blast = Math.round([45, 60, 75, 90, 105][r] + u.ap * 0.25);
+      for (const other of this.units) {
+        if (!other.alive || other.stasis || other.team === u.team || other.structure || other.id === v.id)
+          continue;
+        if (!near(v, other, 300 + other.radius)) continue;
+        this.dealDamage(u, other, blast, 'magic', { spell: true });
+      }
     }
 
     if (v.kind === 'hero') {
@@ -2688,6 +3734,8 @@ export class Game implements BotHost {
     for (const p of xpGroup) {
       const isKiller = p === killer;
       const isHelper = helpers.includes(p);
+      // Tristana W Rocket Jump resets immediately on champion kill or assist!
+      if ((isKiller || isHelper) && p.hero === 'connie') p.cooldowns[1] = 0;
       const gold = isKiller ? killReward : isHelper ? Math.floor(assistPool / helpers.length) : 0;
       if (isHelper) p.assists++;
       const diffMult = Math.max(0.2, Math.min(2.0, 1 + 0.07 * (v.level - p.level)));
@@ -2703,6 +3751,10 @@ export class Game implements BotHost {
     u.queued = u.casting = undefined;
     u.recoverAt = -1;
     u.recall = 0;
+    if (u.hero === 'bolton') {
+      if (u.qChargeAt >= 0) this.cancelBoltonQ(u, true);
+      if (u.rBarrageShots > 0) this.cancelBoltonR(u);
+    }
   }
 
   private animate(u: Unit, windupTicks: number, recoveryTicks: number) {
@@ -2712,7 +3764,17 @@ export class Game implements BotHost {
   }
 
   private strike(u: Unit, v: Unit) {
-    if (u.attackMs > 0 || u.casting || u.winding !== -1 || u.eSpinTicks > 0 || u.stasis > 0) return;
+    if (
+      u.attackMs > 0 ||
+      u.casting ||
+      u.winding !== -1 ||
+      u.eSpinTicks > 0 ||
+      u.stasis > 0 ||
+      u.wBreathTicks > 0 ||
+      u.qChargeAt >= 0 ||
+      u.rBarrageShots > 0
+    )
+      return;
     u.winding = v.id;
     u.uncancellable =
       (u.hero === 'lancelot' && u.qEmpower > 0) ||
@@ -2894,6 +3956,35 @@ export class Game implements BotHost {
       this.dealDamage(u, v, totalNotes, 'magic');
     }
 
+    // Tristana E Explosive Charge stacking on basic attacks (works on units AND turrets!)
+    if (u.hero === 'connie') {
+      this.addExplosiveStack(u, v);
+    }
+
+    // Ornn Passive Brittle detonation on basic attack (bonus % max HP magic dmg + 150u knockback!)
+    if (u.hero === 'leif' && v.brittle > 0 && !v.structure && v.alive) {
+      this.procBrittle(u, v, u);
+    }
+
+    // Olaf E cooldown refund on basic attacks (-1s, -2s vs monsters) & R Ragnarok extension vs champions!
+    if (u.hero === 'hogan') {
+      if (u.cooldowns[2] > 0) {
+        u.cooldowns[2] = Math.max(0, u.cooldowns[2] - (v.kind === 'monster' ? 2 * HZ : HZ));
+      }
+      if (v.kind === 'hero' && u.ragTicks > 0) {
+        u.ragTicks = Math.max(u.ragTicks, Math.round(2.5 * HZ));
+        u.unstoppable = Math.max(u.unstoppable, u.ragTicks);
+      }
+    }
+
+    // Xerath Passive Mana Surge: every 16s restores 30..195 Mana on AA (doubled vs enemy champions!)
+    if (u.hero === 'bolton' && u.manaSurgeCd === 0) {
+      const baseRestore = Math.round(30 + ((u.level - 1) * 165) / 17);
+      const restore = v.kind === 'hero' ? baseRestore * 2 : baseRestore;
+      u.mana = Math.min(u.resourceMax, u.mana + restore);
+      u.manaSurgeCd = 16 * HZ;
+    }
+
     // Lich Bane Spellblade
     if (
       u.spellbladeUntil > this.tick &&
@@ -2927,6 +4018,7 @@ export class Game implements BotHost {
     smartBotBuild(this, u);
   }
   botMove(u: Unit, dest: Point) {
+    if (u.hero === 'bolton' && u.rBarrageShots > 0) this.cancelBoltonR(u);
     this.move(u, dest);
   }
   botMarch(u: Unit, back = false, lane = u.lane) {
@@ -2942,6 +4034,7 @@ export class Game implements BotHost {
     return this.useItem(u, slot);
   }
   botRecall(u: Unit) {
+    if (u.hero === 'bolton' && u.rBarrageShots > 0) this.cancelBoltonR(u);
     u.beginRecall();
   }
   botSmite(u: Unit, targetId: number) {
@@ -2959,8 +4052,10 @@ export class Game implements BotHost {
     if (u.stasis > 0) u.stasis--;
     if (u.grievous > 0) u.grievous--;
     if (u.frost > 0) u.frost--;
-    if (u.armorShred > 0) u.armorShred--;
+    if (u.armorShred > 0 && --u.armorShred === 0) u.armorShredPct = 0;
     if (u.mrShred > 0) u.mrShred--;
+    if (u.brittle > 0 && --u.brittle === 0) u.brittleFrom = -1;
+    if (u.unstoppable > 0) u.unstoppable--;
     if (u.cleaverUntil > 0 && this.tick >= u.cleaverUntil) {
       u.cleaverStacks = 0;
       u.cleaverUntil = 0;
@@ -3043,6 +4138,96 @@ export class Game implements BotHost {
       u.shroudUntil = 0;
       u.mana = Math.min(u.resourceMax, u.mana);
     }
+    if (u.chronoReviveAt > 0 && this.tick >= u.chronoReviveAt) {
+      u.chronoReviveAt = 0;
+      if (u.alive) {
+        const gain = Math.max(0, Math.min(u.max, u.chronoReviveHp) - u.hp);
+        u.hp = Math.min(u.max, Math.max(u.hp, u.chronoReviveHp));
+        if (gain > 0) {
+          if (u.hero === 'hogan') needRebuild = true;
+          this.effect('heal', this.get(u.chronoFrom) ?? u, u, gain);
+        }
+      }
+      u.chronoReviveHp = 0;
+    }
+    if (u.hero === 'leif') {
+      u.canForge = u.alive && this.tick - u.lastHeroHit >= 4 * HZ && !u.casting;
+    }
+    if (u.hero === 'hogan' && u.ragTicks > 0 && --u.ragTicks === 0) {
+      u.ragRank = 0;
+      needRebuild = true;
+    }
+    if (u.hero === 'bolton') {
+      if (u.manaSurgeCd > 0) u.manaSurgeCd--;
+      if (u.qChargeAt >= 0 && this.tick - u.qChargeAt >= BOLTON_Q_HOLD_TICKS) {
+        this.cancelBoltonQ(u, true);
+      }
+      if (u.rBarrageShots > 0 && this.tick >= u.rBarrageUntil) {
+        this.cancelBoltonR(u);
+      }
+    }
+    // Zilean Passive — Time in a Bottle: passively store XP and auto-impart to nearby out-of-combat ally to level up!
+    if (u.hero === 'yan' && u.alive) {
+      if (u.bottleCd > 0) u.bottleCd--;
+      if (this.tick % (5 * HZ) === 0) {
+        const per5 = u.level >= 18 ? 120 : u.level >= 16 ? 60 : u.level >= 11 ? 50 : u.level >= 6 ? 35 : 20;
+        u.bottleXp += per5;
+      }
+      if (u.bottleCd === 0 && u.bottleXp >= 10 && this.tick - u.lastHeroHit >= 5 * HZ) {
+        const stored = Math.floor(u.bottleXp / 10);
+        const ally = this.heroes.find(
+          (a) =>
+            a.alive &&
+            a.team === u.team &&
+            a !== u &&
+            a.level < LEVEL_CAP &&
+            this.tick - a.lastHeroHit >= 5 * HZ &&
+            near(u, a, 1000) &&
+            xpToNext(a.level) - a.xp <= stored,
+        );
+        if (ally) {
+          const need = xpToNext(ally.level) - ally.xp;
+          u.bottleXp -= need * 10;
+          u.bottleCd = 120 * HZ;
+          this.grant(ally, 0, need);
+          this.grant(u, 0, need);
+        }
+      }
+    }
+    // Ornn W — Bellows Breath: 0.75s (15 ticks) Unstoppable forward march breathing 5 ticks of molten flame + Brittle!
+    if (u.alive && u.stasis === 0 && u.wBreathTicks > 0) {
+      const elapsed = 15 - u.wBreathTicks;
+      u.wBreathTicks--;
+      const dir = pt(u.x + u.wBreathDx, u.z + u.wBreathDz);
+      const stepPt = clearTrees(towards(u, dir, Math.round(200 / HZ)), u.team);
+      u.dx = u.wBreathDx;
+      u.dz = u.wBreathDz;
+      u.x = stepPt.x;
+      u.z = stepPt.z;
+      if (elapsed % 3 === 2) {
+        const finalTick = elapsed === 14;
+        const r = Math.max(0, u.ranks[1] - 1);
+        const totalPct = [0.12, 0.13, 0.14, 0.15, 0.16][r];
+        const minTotal = [80, 130, 180, 230, 280][r];
+        const monsterCap = [155, 180, 205, 230, 255][r];
+        const baseAngle = Math.atan2(u.wBreathDz, u.wBreathDx);
+        for (const v of this.units) {
+          if (!v.alive || v.stasis || v.team === u.team || v.structure) continue;
+          const dist = Math.sqrt(dist2(u, v));
+          if (dist > 500 + v.radius) continue;
+          const ang = Math.atan2(v.z - u.z, v.x - u.x);
+          const diff = Math.abs(Math.atan2(Math.sin(ang - baseAngle), Math.cos(ang - baseAngle)));
+          if (diff > 0.52) continue;
+          let raw = Math.max(minTotal, v.max * totalPct);
+          if (v.kind === 'monster') raw = Math.min(monsterCap, raw);
+          this.dealDamage(u, v, Math.round(raw / 5), 'magic', { spell: true });
+          if (finalTick && v.alive) {
+            v.brittle = Math.max(v.brittle, 3 * HZ);
+            v.brittleFrom = u.id;
+          }
+        }
+      }
+    }
 
     for (let i = 0; i < 4; i++) if (u.cooldowns[i] > 0) u.cooldowns[i]--;
     for (let i = 0; i < u.itemCds.length; i++) if (u.itemCds[i] > 0) u.itemCds[i]--;
@@ -3098,7 +4283,7 @@ export class Game implements BotHost {
     }
 
     // Garen E Judgment spinning damage ticks
-    if (u.alive && u.eSpinTicks > 0) {
+    if (u.alive && u.stasis === 0 && u.eSpinTicks > 0) {
       const elapsed = 3 * HZ - u.eSpinTicks;
       u.eSpinTicks--;
       // Distribute the exact number of spins over the channel without rounding the interval.
@@ -3123,7 +4308,10 @@ export class Game implements BotHost {
           if (spinCrit) dmg *= 1.4;
           this.dealDamage(u, v, Math.round(dmg), 'physical', { spell: true, crit: spinCrit });
           u.eSpinHits[v.id] = (u.eSpinHits[v.id] ?? 0) + 1;
-          if (u.eSpinHits[v.id] >= 6) v.armorShred = Math.max(v.armorShred, 6 * HZ);
+          if (u.eSpinHits[v.id] >= 6) {
+            v.armorShred = Math.max(v.armorShred, 6 * HZ);
+            v.armorShredPct = Math.max(v.armorShredPct, 25);
+          }
         }
         this.effect('spin', u, u, 325);
       }
@@ -3183,12 +4371,24 @@ export class Game implements BotHost {
       u.retreat = false;
       u.aiGoal = 0;
       u.aiLane = -1;
+      u.aiStance = 2;
+      u.aiStanceTick = -1000;
+      u.aiFocusId = -1;
+      u.aiFocusUntil = -1000;
+      u.aiCommitKind = 0;
+      u.aiCommitUntil = -1000;
       u.vx = 0;
       u.vz = 0;
       u.wp = 1;
       u.shield = u.overShield = u.guard = u.stun = u.root = u.silence = u.charm = u.stasis = 0;
+      u.brittle = u.unstoppable = u.wBreathTicks = u.ragTicks = u.ragRank = 0;
+      u.chronoUntil = u.chronoReviveAt = u.chronoReviveHp = 0;
+      u.qChargeAt = -1;
+      u.rBarrageShots = u.rBarrageUntil = 0;
+      u.brushRevealUntil = 0;
       u.clearSlows();
       u.eSpinTicks = 0;
+      u.rebuild();
       Object.assign(u, this.spawn(u.id));
       this.effect('spawn', u);
       return;
@@ -3206,7 +4406,9 @@ export class Game implements BotHost {
     if (this.tick % 10 === 0) {
       const h = heroes[u.hero];
       if (u.inFountain) {
+        const prevHp = u.hp;
         u.hp = Math.min(u.max, u.hp + Math.ceil(u.max * 0.052)); // 10.4%/s
+        if (u.hero === 'hogan' && u.hp !== prevHp) u.rebuild();
         if (h.resource !== 'none')
           u.mana = Math.min(u.resourceMax, u.mana + Math.ceil(u.resourceMax * 0.062)); // 12.4%/s
       } else {
@@ -3236,6 +4438,7 @@ export class Game implements BotHost {
         if (addHp > 0) {
           u.hpRegenFrac -= addHp * 10;
           u.hp = Math.min(u.max, u.hp + addHp);
+          if (u.hero === 'hogan') u.rebuild();
         }
 
         // Base MP5 / Energy regen + Doran's Ring + Blue Buff + Jungle Companion
@@ -3275,52 +4478,75 @@ export class Game implements BotHost {
       if (near(dest, t, r) || !segmentHits(u, dest, t, r)) continue;
       const x = dest.x - u.x,
         z = dest.z - u.z;
+      const aimLen = length(x, z) || 1;
       const side = x * (u.z - t.z) - z * (u.x - t.x);
-      const perp = side > 0 || (side === 0 && u.id % 2) ? pt(-z, x) : pt(z, -x);
+      // Near dead-center, preserve current travel side so heroes never flip left/right mid-pass.
+      const chooseLeft =
+        Math.abs(side) > aimLen * 24
+          ? side > 0
+          : u.dx || u.dz
+            ? -z * u.dx + x * u.dz >= 0
+            : u.id % 2 === 1;
+      const perp = chooseLeft ? pt(-z, x) : pt(z, -x);
       const edge = towards(pt(0, 0), perp, r + 52, true);
       aim = pt(t.x + edge.x, t.z + edge.z);
       steeredByBuilding = true;
       break;
     }
-    // Smooth LoL-style local steering around blocking minions & champions (skipped when Ghosted!)
+    // Smooth forward-biased local steering around blocking minions & champions (skipped when Ghosted!)
+    // Combines all nearby blockers ahead into a gentle lateral curve instead of snapping 90 deg to one unit,
+    // eliminating left-right-left-right spinning when walking through allied minion waves.
     if (!steeredByBuilding && !u.ghosted && (u.kind === 'hero' || u.target >= 0)) {
       const dx = aim.x - u.x,
         dz = aim.z - u.z;
-      const aimLen = length(dx, dz);
+      const aimLen = Math.sqrt(dx * dx + dz * dz);
       if (aimLen > 14) {
-        const segEnd = towards(u, aim, Math.min(aimLen, 180));
-        let blocker: Unit | undefined;
-        let bestD2 = Infinity;
+        const ux = dx / aimLen,
+          uz = dz / aimLen;
+        const look = Math.min(aimLen, 175);
+        let latPush = 0;
         for (const v of this.units) {
           if (!v.alive || v.structure || v.stasis > 0 || v.id === u.id || v.ghosted) continue;
           if (v.id === u.target) continue;
-          if (Math.abs(u.x - v.x) > 190 || Math.abs(u.z - v.z) > 190) continue;
+          if (Math.abs(u.x - v.x) > 195 || Math.abs(u.z - v.z) > 195) continue;
           if (v.team !== u.team && v.invis && !this.revealedByTurret(u.team, v)) continue;
-          if ((v.x - u.x) * dx + (v.z - u.z) * dz <= 0) continue;
-          const r = u.pathRadius + v.pathRadius + 8;
-          if (near(aim, v, r) || !segmentHits(u, segEnd, v, r)) continue;
-          const d2 = dist2(u, v);
-          if (d2 < bestD2) {
-            bestD2 = d2;
-            blocker = v;
-          }
+          const rx = v.x - u.x,
+            rz = v.z - u.z;
+          const fwd = rx * ux + rz * uz;
+          if (fwd <= -12 || fwd > look) continue;
+          const r = u.pathRadius + v.pathRadius + 18;
+          if (near(aim, v, r * 0.85)) continue;
+          // Signed lateral offset of blocker relative to left normal (-uz, ux)
+          const lat = -uz * rx + ux * rz;
+          const absLat = Math.abs(lat);
+          if (absLat >= r) continue;
+          const weight = (1 - absLat / r) * (1 - Math.max(0, fwd) / (look + 30));
+          // Steer opposite to blocker's side; for dead-ahead blockers keep current heading side!
+          let sign: number;
+          if (absLat > 16) sign = lat > 0 ? -1 : 1;
+          else if (u.dx || u.dz) sign = -uz * u.dx + ux * u.dz >= 0 ? 1 : -1;
+          else sign = u.id % 2 ? 1 : -1;
+          latPush += sign * weight;
         }
-        if (blocker) {
-          const r = u.pathRadius + blocker.pathRadius + 24;
-          const side = dx * (u.z - blocker.z) - dz * (u.x - blocker.x);
-          const perp = side > 0 || (side === 0 && u.id % 2) ? pt(-dz, dx) : pt(dz, -dx);
-          const edge = towards(pt(0, 0), perp, r, true);
-          aim = pt(blocker.x + edge.x, blocker.z + edge.z);
+        if (Math.abs(latPush) > 0.04) {
+          // Cap lateral deflection to ~48 deg so units curve smoothly forward and never flip backward!
+          const clampedLat = Math.max(-1.1, Math.min(1.1, latPush * 1.15));
+          const sx = ux - uz * clampedLat;
+          const sz = uz + ux * clampedLat;
+          const stepLook = Math.min(aimLen, 160);
+          aim = pt(u.x + Math.round(sx * stepLook), u.z + Math.round(sz * stepLook));
         }
       }
     }
-    const p = clearTrees(towards(u, aim, u.distancePerTick));
+    const p = clearTrees(towards(u, aim, u.distancePerTick), u.team);
     const moved = length(p.x - u.x, p.z - u.z);
     if (moved > 0 && u.kind === 'hero' && hasPassive(u.items, 'deadmans')) {
       u.deadmansStacks = Math.min(100, u.deadmansStacks + 2);
     }
-    u.dx = p.x - u.x;
-    u.dz = p.z - u.z;
+    if (moved >= 2) {
+      u.dx = p.x - u.x;
+      u.dz = p.z - u.z;
+    }
     u.x = p.x;
     u.z = p.z;
   }
@@ -3338,6 +4564,7 @@ export class Game implements BotHost {
       if (v.kind === 'monster' && u.kind !== 'hero') return;
       if (!near(u, v, reach + u.radius + v.radius)) return;
       if (v.invis && !this.revealedByTurret(u.team, v)) return;
+      if (u.team < 2 && !this.visible(u.team, v)) return;
       if (v.structure && this.locked(v)) return;
       const distance = dist2(u, v);
       let score = distance;
@@ -3407,7 +4634,7 @@ export class Game implements BotHost {
         if (u.eSpinTicks === 0) this.strike(u, foe);
       } else {
         if (!u.chase.length || !near(u.chase[u.chase.length - 1], foe, 140))
-          u.chase = findPath(u, foe);
+          u.chase = findPath(u, foe, u.team);
         this.move(u, u.chase[0]);
         if (near(u, u.chase[0], 14)) u.chase.shift();
       }
@@ -3503,10 +4730,10 @@ export class Game implements BotHost {
         if (!v.structure) {
           v.x -= Math.round((dirX * overlap * vShare) / n);
           v.z -= Math.round((dirZ * overlap * vShare) / n);
-          clearTrees(v);
+          clearTrees(v, v.team);
         }
       }
-      clearTrees(u);
+      clearTrees(u, u.team);
     }
   }
 
@@ -3585,7 +4812,18 @@ export class Game implements BotHost {
     const actingCount = this.units.length;
     for (let i = 0; i < actingCount; i++) {
       const u = this.units[this.tick % 2 ? i : actingCount - 1 - i];
-      if (!u.alive || u.stun > 0 || u.stasis > 0 || u.recall > 0 || dashingIds.has(u.id)) continue;
+      if (
+        u.alive &&
+        u.bot &&
+        u.hero === 'hogan' &&
+        (u.stun > 0 || u.charm > 0) &&
+        u.stasis === 0 &&
+        u.canCast(3, this.tick) &&
+        aiCache.visibleEnemies[u.team].some((e) => near(u, e, 750))
+      ) {
+        this.cast(u, 3, u);
+      }
+      if (!u.alive || u.stun > 0 || u.stasis > 0 || u.recall > 0 || u.wBreathTicks > 0 || dashingIds.has(u.id)) continue;
       if (u.charm > 0) {
         const charmer = this.get(u.charmFrom);
         if (charmer?.alive) this.move(u, charmer);
@@ -3599,7 +4837,7 @@ export class Game implements BotHost {
       if (u.winding !== -1) this.advanceAttack(u);
       if (u.winding !== -1) continue;
       if (u.bot) this.auto(u, aiCache);
-      else this.player(u);
+      else if (u.rBarrageShots <= 0) this.player(u);
     }
 
     this.separate(dashingIds);
@@ -3637,8 +4875,10 @@ export class Game implements BotHost {
       for (let i = 0; i < value.length; i++) add(value.charCodeAt(i));
     };
     const addCast = (c: Cast) => {
-      for (const n of [c.index, c.a.x, c.a.z, c.b.x, c.b.z, c.targetId, c.castMs]) add(n);
+      for (const n of [c.index, c.a.x, c.a.z, c.b.x, c.b.z, c.targetId, c.castMs, c.range ?? 0])
+        add(n);
       add(Number(!!c.echo));
+      add(Number(!!c.recast));
     };
     add(this.tick);
     add(this.winner);
@@ -3682,6 +4922,8 @@ export class Game implements BotHost {
         u.id,
         u.x,
         u.z,
+        u.dx,
+        u.dz,
         u.vx,
         u.vz,
         u.team,
@@ -3699,6 +4941,16 @@ export class Game implements BotHost {
         u.aiPathTick,
         u.aiHawkTick,
         u.aiHysteresis,
+        u.aiStance,
+        u.aiStanceTick,
+        u.aiFocusId,
+        u.aiFocusUntil,
+        u.aiCommitKind,
+        u.aiCommitX,
+        u.aiCommitZ,
+        u.aiCommitUntil,
+        u.aiStrafeDir,
+        u.aiStrafeUntil,
         u.intervalMs,
         u.windupMs,
         u.armor,
@@ -3762,7 +5014,17 @@ export class Game implements BotHost {
         u.slowPct,
         u.frost,
         u.armorShred,
+        u.armorShredPct,
         u.mrShred,
+        u.brittle,
+        u.brittleFrom,
+        u.unstoppable,
+        u.brushRevealUntil,
+        u.chronoUntil,
+        u.chronoFrom,
+        u.chronoRank,
+        u.chronoReviveAt,
+        u.chronoReviveHp,
         u.cleaverStacks,
         u.cleaverUntil,
         u.target,
@@ -3813,6 +5075,24 @@ export class Game implements BotHost {
         u.r2ReadyAt,
         u.r2Until,
         u.clawId,
+        Number(u.canForge),
+        u.wBreathTicks,
+        u.wBreathDx,
+        u.wBreathDz,
+        u.ramId,
+        Number(u.ramRedirected),
+        u.bottleXp,
+        u.bottleCd,
+        u.qThrowTick,
+        u.ragTicks,
+        u.ragRank,
+        u.manaSurgeCd,
+        u.qChargeAt,
+        u.rBarrageShots,
+        u.rBarrageUntil,
+        u.rBarrageNext,
+        u.rBarrageHits,
+        u.rBarrageFired,
         u.supportCharges,
         u.supportChargeTimer,
         u.supportTier,
@@ -3902,6 +5182,8 @@ export class Game implements BotHost {
       add(m.head.x);
       add(m.head.z);
       add(m.traveled);
+      add(m.targetId ?? -1);
+      add(m.extra ?? 0);
       add(m.hit.size);
       m.hit.forEach(add);
     }
@@ -3920,6 +5202,11 @@ export class Game implements BotHost {
         z.damage,
         z.slowPct,
         z.targetId,
+        z.rank ?? 0,
+        z.stacks ?? 0,
+        z.readyAt ?? 0,
+        z.centerDamage ?? 0,
+        z.centerSlow ?? 0,
       ])
         add(n);
     }
@@ -3930,7 +5217,18 @@ export class Game implements BotHost {
     add(this.dashes.length);
     for (const d of this.dashes) {
       text(d.kind);
-      for (const n of [d.unitId, d.rank, d.targetId, d.speed, d.b.x, d.b.z, d.hit.size]) add(n);
+      for (const n of [
+        d.unitId,
+        d.rank,
+        d.targetId,
+        d.speed,
+        d.a.x,
+        d.a.z,
+        d.b.x,
+        d.b.z,
+        d.hit.size,
+      ])
+        add(n);
       d.hit.forEach(add);
     }
     add(this.shots.length);

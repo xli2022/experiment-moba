@@ -3,7 +3,7 @@ import { HZ, solo, type Command } from '../src/game/commands';
 import { Game } from '../src/game/game';
 import type { HeroId } from '../src/game/heroes';
 import { ITEM } from '../src/game/items';
-import { groves, near } from '../src/game/map';
+import { inWall, near, walls } from '../src/game/map';
 
 function duel(hero: HeroId = 'fee') {
   const g = new Game(solo(hero));
@@ -111,16 +111,17 @@ it('resolves an echo without replacing the next paid spell', () => {
   expect(g.missiles.map((m) => m.kind)).toEqual(['highNote', 'highNote', 'encore']);
 });
 
-it('finishes a homing dash across a grove and returns control to the player', () => {
+it('finishes a homing dash across a Summoner Rift wall and returns control to the player', () => {
   const { p, v, step, run } = duel('masamune');
-  const grove = groves[5];
-  Object.assign(p, { x: grove.x - 610, z: grove.z, markTarget: v.id, markUntil: 3 * HZ });
+  const wall = walls.find((w) => w.id === 'raptor')!;
+  const center = wall.pts[1];
+  Object.assign(p, { x: center.x - 420, z: center.z - 420, markTarget: v.id, markUntil: 3 * HZ });
   p.ranks[2] = 1;
-  Object.assign(v, { x: grove.x + 610, z: grove.z });
+  Object.assign(v, { x: center.x + 420, z: center.z + 420 });
   step({ type: 'cast', index: 2, x: v.x, z: v.z });
   run(HZ);
   expect(near(p, v, 180)).toBe(true);
-  expect(near(p, grove, grove.r)).toBe(false);
+  expect(inWall(p)).toBe(false);
   const x = p.x;
   step({ type: 'walk', x: 1, z: 0 });
   run(8);
@@ -288,13 +289,86 @@ it('spends the empowered attack on a lethal basic hit', () => {
 });
 
 it('does not keep a delayed Surround Sound heal through death and respawn', () => {
-  const { g, p, v, step, run } = duel();
-  const target = g.heroes.find((h) => h.hero === 'azura' && h.team === v.team)!;
+  const seats = solo('fee');
+  seats[7] = { hero: 'azura', bot: true, name: 'Azura' };
+  const g = new Game(seats);
+  for (const h of g.heroes) Object.assign(h, { bot: false, hold: true });
+  const p = g.heroes[0];
+  const target = g.heroes.find((h) => h.hero === 'azura' && h.team === 1)!;
+  Object.assign(p, { x: 0, z: 0 });
   Object.assign(target, { x: 0, z: 120, hp: 10, wHealTimer: 2 * HZ, wHealPct: 0.04 });
   Object.assign(p, { winding: target.id, releaseAt: 1 });
-  run(2);
+  for (let i = 0; i < 2; i++) g.step({ tick: g.tick, orders: [], leavers: [] });
   expect(target.alive).toBe(false);
-  run(target.respawn);
-  step();
+  for (let i = 0; i < target.respawn + 1; i++) g.step({ tick: g.tick, orders: [], leavers: [] });
   expect(target.wHealTimer).toBe(0);
+});
+
+it('revives a Chronoshift-protected ally after 2s stasis without granting a kill', () => {
+  const { g, p, v, step, run } = duel('yan');
+  const ally = g.heroes[1];
+  Object.assign(p, { level: 6, ranks: [1, 1, 1, 1] });
+  p.rebuild();
+  p.mana = p.maxMana;
+  Object.assign(ally, { x: 180, z: 0, hp: 20 });
+  step({ type: 'cast', index: 3, x: ally.x, z: ally.z });
+  expect(ally.chronoUntil).toBeGreaterThan(g.tick);
+  // Enemy deals lethal basic attack -> triggers Chronoshift 2s stasis instead of death!
+  Object.assign(v, { x: 240, z: 0, winding: ally.id, releaseAt: g.tick + 1 });
+  run(3);
+  expect(ally.alive).toBe(true);
+  expect(ally.stasis).toBeGreaterThan(0);
+  expect(ally.chronoReviveAt).toBeGreaterThan(g.tick);
+  expect(v.kills).toBe(0);
+  expect(ally.deaths).toBe(0);
+  run(2 * HZ + 2);
+  expect(ally.stasis).toBe(0);
+  expect(ally.hp).toBeGreaterThanOrEqual(600);
+});
+
+it('allows Hogan (Olaf) to cast Ragnarok while Stunned to cleanse CC and gain Unstoppable', () => {
+  const { g, p, v, step, run } = duel('hogan');
+  Object.assign(p, { level: 6, ranks: [1, 1, 1, 1], stun: 40 });
+  p.rebuild();
+  step({ type: 'cast', index: 3, x: 0, z: 0 });
+  expect(p.stun).toBe(0);
+  expect(p.unstoppable).toBeGreaterThan(0);
+  expect(p.ragTicks).toBeGreaterThan(0);
+  // Further CC is ignored while Unstoppable, and basic attacks extend Ragnarok!
+  const caster = g.heroes.find((h) => h.team === 1 && h.hero === 'bolton') ?? v;
+  Object.assign(caster, { x: 240, z: 0, level: 6, ranks: [1, 1, 1, 1] });
+  caster.rebuild();
+  caster.mana = caster.maxMana;
+  g.step({
+    tick: g.tick,
+    orders: [{ slot: caster.id, command: { type: 'cast', index: 2, x: p.x, z: p.z } }],
+    leavers: [],
+  });
+  run(12);
+  expect(p.stun).toBe(0);
+  // Wait for Ragnarok to tick down while holding fire, then basic attack to refresh up to 2.5s (50 ticks)!
+  p.hold = true;
+  run(22);
+  const before = p.ragTicks;
+  expect(before).toBeLessThan(35);
+  Object.assign(v, { x: 110, z: 0 });
+  Object.assign(p, { winding: v.id, releaseAt: g.tick + 1 });
+  run(2);
+  expect(p.ragTicks).toBeGreaterThanOrEqual(45);
+});
+
+it('refunds 50% cooldown when Bolton cancels Rite of the Arcane without firing a shot', () => {
+  const { p, step, run } = duel('bolton');
+  Object.assign(p, { level: 6, ranks: [1, 1, 1, 1] });
+  p.rebuild();
+  p.mana = p.maxMana;
+  step({ type: 'cast', index: 3, x: 500, z: 0 });
+  expect(p.rBarrageShots).toBe(4);
+  const fullCd = p.cooldown(3);
+  // Move command cancels R1 stance with 0 shots fired -> 50% CD refund!
+  step({ type: 'move', x: 300, z: 0 });
+  run(1);
+  expect(p.rBarrageShots).toBe(0);
+  expect(p.cooldowns[3]).toBeGreaterThan(0);
+  expect(p.cooldowns[3]).toBeLessThanOrEqual(Math.round(fullCd * 0.5) + 1);
 });

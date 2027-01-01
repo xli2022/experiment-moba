@@ -17,15 +17,17 @@ import {
   dist2,
   findPath,
   fountains,
-  groves,
+  inWall,
   LANE_LAST,
   length,
   LIMIT,
   near,
+  nearestWallPoint,
   pt,
   routePoint,
   segmentHits,
   towards,
+  wallBlocks,
   type Point,
 } from './map';
 import { MASAMUNE_R2_RANGE, PLATING_END_TICK, Unit } from './units';
@@ -116,13 +118,20 @@ interface FightAssessment {
 
 const ROLE_PRIORITY: Record<HeroId, number> = {
   fee: 1.38,
+  connie: 1.4,
+  bolton: 1.34,
   efrigid: 1.3,
   masamune: 1.24,
+  hogan: 1.18,
+  yan: 1.14,
   azura: 1.12,
   lancelot: 0.78,
+  leif: 0.74,
 };
 
 const isRanged = (u: Unit) => heroes[u.hero].projectile > 0;
+const isSupportRole = (h: HeroId) => heroes[h].kit === 'support';
+const isTankRole = (h: HeroId) => heroes[h].kit === 'knight';
 
 function enemyTowerAt(host: BotHost, team: number, p: Point, pad = 0): Unit | undefined {
   for (const t of host.towers) {
@@ -132,10 +141,114 @@ function enemyTowerAt(host: BotHost, team: number, p: Point, pad = 0): Unit | un
   return undefined;
 }
 
-function insideGroveOrEdge(p: Point, pad = 45): boolean {
+function insideGroveOrEdge(p: Point, pad = 45, team = -1): boolean {
   if (Math.abs(p.x) > LIMIT - pad || Math.abs(p.z) > LIMIT - pad) return true;
-  for (const g of groves) if (near(p, g, g.r + pad)) return true;
-  return false;
+  return inWall(p, pad, team);
+}
+
+function isUnderUntankedTower(
+  host: BotHost,
+  cache: AiCache,
+  u: Unit,
+  target: Unit,
+  pad = 60,
+): boolean {
+  if (target.kind === 'tower') return false;
+  const t = enemyTowerAt(host, u.team, target, pad);
+  return !!t && (cache.towerMinions.get(t.id) ?? 0) === 0;
+}
+
+const STANCE_TO_CODE = { retreat: 0, defensive: 1, trade: 2, allin: 3 } as const;
+const CODE_TO_STANCE: readonly FightAssessment['stance'][] = [
+  'retreat',
+  'defensive',
+  'trade',
+  'allin',
+];
+
+function commitMove(u: Unit, kind: number, dest: Point, until: number) {
+  u.aiCommitKind = kind;
+  u.aiCommitX = dest.x;
+  u.aiCommitZ = dest.z;
+  u.aiCommitUntil = until;
+}
+
+function nextStrafeDir(u: Unit, tick: number, flip = false): number {
+  if (u.aiStrafeDir !== 1 && u.aiStrafeDir !== -1) u.aiStrafeDir = u.id % 2 ? 1 : -1;
+  if (flip || tick >= u.aiStrafeUntil) {
+    u.aiStrafeDir = flip ? -u.aiStrafeDir : ((tick + u.id * 7) % 2 === 0 ? 1 : -1);
+    u.aiStrafeUntil = tick + 34 + ((u.id * 7 + tick) % 22);
+  }
+  return u.aiStrafeDir;
+}
+
+// Pick a smooth lateral weave/tether step around an anchor (enemy threat or lane spot)
+// so bots feel alive and human between auto-attacks instead of standing frozen or flipping 180 deg.
+function weaveStep(
+  host: BotHost,
+  cache: AiCache,
+  u: Unit,
+  anchor: Point,
+  keepWithin?: { center: Point; radius: number },
+): Point | undefined {
+  const dx = u.x - anchor.x;
+  const dz = u.z - anchor.z;
+  const len = Math.sqrt(dx * dx + dz * dz);
+  if (len < 12) return undefined;
+  const dir = nextStrafeDir(u, host.tick);
+  const home = bases[u.team];
+  const stepLen = keepWithin ? 130 : 185;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const sign = attempt === 0 ? dir : -dir;
+    const tx = (-dz / len) * sign;
+    const tz = (dx / len) * sign;
+    let vx: number;
+    let vz: number;
+    if (keepWithin) {
+      // Curve gently along the arc inside keepWithin.radius so max-range orb-walking NEVER gets rejected!
+      const cx = keepWithin.center.x - u.x;
+      const cz = keepWithin.center.z - u.z;
+      const cLen = Math.sqrt(cx * cx + cz * cz) || 1;
+      const nearEdge = cLen > keepWithin.radius - 75;
+      const inward = nearEdge ? 0.34 : 0.14;
+      vx = tx * 0.94 + (cx / cLen) * inward;
+      vz = tz * 0.94 + (cz / cLen) * inward;
+    } else {
+      const hx = home.x - u.x;
+      const hz = home.z - u.z;
+      const hLen = Math.sqrt(hx * hx + hz * hz) || 1;
+      vx = tx * 0.9 + (hx / hLen) * 0.16;
+      vz = tz * 0.9 + (hz / hLen) * 0.16;
+    }
+    const vLen = Math.sqrt(vx * vx + vz * vz) || 1;
+    let cand = pt(
+      clamp(Math.round(u.x + (vx / vLen) * stepLen), LIMIT - 60),
+      clamp(Math.round(u.z + (vz / vLen) * stepLen), LIMIT - 60),
+    );
+    if (keepWithin && !near(cand, keepWithin.center, keepWithin.radius)) {
+      cand = towards(keepWithin.center, cand, Math.max(80, keepWithin.radius - 12));
+    }
+    if (near(u, cand, 24)) continue;
+    if (insideGroveOrEdge(cand, 55, u.team)) continue;
+    const t = enemyTowerAt(host, u.team, cand, 35);
+    if (t && (cache.towerMinions.get(t.id) ?? 0) === 0) continue;
+    if (attempt === 1) nextStrafeDir(u, host.tick, true);
+    return cand;
+  }
+  return undefined;
+}
+
+function monsterStandPoint(u: Unit, monster: Unit): Point {
+  const mHome = pt(monster.homeX, monster.homeZ);
+  // If a pit or jungle wall stands between us and the camp center, path cleanly around the mouth!
+  if (wallBlocks(u, mHome, u.team)) return mHome;
+  const standR = Math.min(
+    Math.round(u.effectiveRange * 0.8),
+    Math.max(200, monster.leash - 170),
+  );
+  const cand = towards(mHome, u, standR);
+  if (wallBlocks(mHome, cand, u.team) || insideGroveOrEdge(cand, 60, u.team)) return mHome;
+  return cand;
 }
 
 function mitigated(
@@ -160,7 +273,7 @@ function mitigated(
   if (type === 'physical') {
     let eff = v.armor + bonusResists;
     if (v.kind === 'tower' && v.tier === 1 && tick < PLATING_END_TICK) eff += (5 - v.plates) * 40;
-    if (v.armorShred > 0) eff *= 0.75;
+    if (v.armorShred > 0) eff *= 1 - (v.armorShredPct || 25) / 100;
     if (v.cleaverStacks > 0) eff *= 1 - v.cleaverStacks * 0.06;
     if (eff > 0 && u.stats.armorPen > 0) eff *= 1 - u.stats.armorPen / 100;
     amt *= eff >= 0 ? 100 / (100 + eff) : 2 - 100 / (100 - eff);
@@ -301,6 +414,64 @@ function estimateSpellKillBurst(u: Unit, v: Unit, tick: number): number {
       const r = Math.max(0, Math.max(1, u.ranks[2]) - 1);
       total += mitigated([70, 100, 130, 160, 190][r] + u.ap * 0.5, 'magic', u, v, tick);
     }
+  } else if (u.hero === 'connie') {
+    if (u.canCast(2, tick)) {
+      const r = Math.max(0, Math.max(1, u.ranks[2]) - 1);
+      const base =
+        [60, 70, 80, 90, 100][r] + u.bonusAd * [1.0, 1.1, 1.2, 1.3, 1.4][r] + u.ap * 0.5;
+      total += mitigated(base * 1.9, 'physical', u, v, tick);
+    }
+    if (u.canCast(3, tick)) {
+      const r = Math.max(0, Math.max(1, u.ranks[3]) - 1);
+      total += mitigated([275, 325, 375][r] + u.bonusAd * 0.7 + u.ap, 'magic', u, v, tick);
+    }
+  } else if (u.hero === 'leif') {
+    if (u.canCast(0, tick)) {
+      const r = Math.max(0, Math.max(1, u.ranks[0]) - 1);
+      total += mitigated([20, 45, 70, 95, 120][r] + u.power * 1.1, 'physical', u, v, tick);
+    }
+    if (u.canCast(1, tick)) {
+      const r = Math.max(0, Math.max(1, u.ranks[1]) - 1);
+      total += mitigated(v.max * [0.12, 0.13, 0.14, 0.15, 0.16][r], 'magic', u, v, tick);
+    }
+    if (u.canCast(2, tick)) {
+      const r = Math.max(0, Math.max(1, u.ranks[2]) - 1);
+      total += mitigated(
+        [80, 125, 170, 215, 260][r] + (u.bonusArmor + u.bonusMr) * 0.4,
+        'physical',
+        u,
+        v,
+        tick,
+      );
+    }
+  } else if (u.hero === 'yan') {
+    if (u.canCast(0, tick)) {
+      const r = Math.max(0, Math.max(1, u.ranks[0]) - 1);
+      const q = mitigated([75, 115, 165, 230, 300][r] + u.ap * 0.9, 'magic', u, v, tick);
+      total += u.canCast(1, tick) ? q * 2 : q;
+    }
+  } else if (u.hero === 'hogan') {
+    if (u.canCast(0, tick)) {
+      const r = Math.max(0, Math.max(1, u.ranks[0]) - 1);
+      total += mitigated([60, 110, 160, 210, 260][r] + u.bonusAd, 'physical', u, v, tick);
+    }
+    if (u.canCast(2, tick)) {
+      const r = Math.max(0, Math.max(1, u.ranks[2]) - 1);
+      total += [70, 115, 160, 205, 250][r] + u.power * 0.5;
+    }
+  } else if (u.hero === 'bolton') {
+    if (u.canCast(0, tick)) {
+      const r = Math.max(0, Math.max(1, u.ranks[0]) - 1);
+      total += mitigated([70, 110, 150, 190, 230][r] + u.ap * 0.85, 'magic', u, v, tick);
+    }
+    if (u.canCast(1, tick)) {
+      const r = Math.max(0, Math.max(1, u.ranks[1]) - 1);
+      total += mitigated(([60, 95, 130, 165, 200][r] + u.ap * 0.6) * 1.4, 'magic', u, v, tick);
+    }
+    if (u.canCast(2, tick)) {
+      const r = Math.max(0, Math.max(1, u.ranks[2]) - 1);
+      total += mitigated([70, 100, 130, 160, 190][r] + u.ap * 0.45, 'magic', u, v, tick);
+    }
   }
   return Math.round(total);
 }
@@ -413,14 +584,21 @@ export function buildAiCache(host: BotHost): AiCache {
 
   for (const m of host.missiles) {
     if (m.kind === 'glacialClaw') claws.set(m.fromId, m);
-    if (m.kind === 'hawk') continue;
+    if (m.kind === 'hawk' || m.kind === 'explosiveCharge' || m.kind === 'busterShot') continue;
     enemyMissiles[1 - m.team].push(m);
   }
 
   for (const z of host.zones) {
     if (z.kind === 'assassinRing') assassinRings.set(z.fromId, z);
     else if (z.kind === 'shroud') shrouds.set(z.fromId, z);
-    else if (z.kind === 'tombBlizzard' || z.kind === 'hatefog') enemyZones[1 - z.team].push(z);
+    else if (
+      z.kind === 'tombBlizzard' ||
+      z.kind === 'hatefog' ||
+      z.kind === 'eyeOfDestruction' ||
+      z.kind === 'arcaneBarrage' ||
+      (z.kind === 'timeBomb' && z.targetId < 0)
+    )
+      enemyZones[1 - z.team].push(z);
   }
 
   for (const th of host.thralls) enemyThralls[1 - th.team].push(th);
@@ -463,10 +641,10 @@ function findDodge(host: BotHost, cache: AiCache, u: Unit): DodgeInfo | undefine
   // 1. Incoming enemy missiles
   for (const m of cache.enemyMissiles[u.team]) {
     if (m.hit.has(u.id)) continue;
-    if (m.kind === 'highNote') {
-      const safeR = m.radius + u.radius + 55;
+    if (m.kind === 'highNote' || m.kind === 'timeBomb') {
+      const safeR = (m.kind === 'timeBomb' ? 160 : m.radius) + u.radius + 55;
       if (!near(u, m.b, safeR)) continue;
-      const urg = 66;
+      const urg = m.kind === 'timeBomb' ? 76 : 66;
       if (urg > bestUrgency) {
         const away =
           dist2(m.b, u) < 16 ? towards(u, home, 280, true) : towards(m.b, u, safeR + 120, true);
@@ -492,33 +670,49 @@ function findDodge(host: BotHost, cache: AiCache, u: Unit): DodgeInfo | undefine
     if (!segmentHits(m.head, projEnd, u, corridor)) continue;
 
     const urg =
-      m.kind === 'crystalArrow'
+      m.kind === 'crystalArrow' || m.kind === 'encore'
         ? 100
-        : m.kind === 'encore'
-          ? 100
-          : m.kind === 'beatDrop'
-            ? 80
-            : m.kind === 'shuriken'
-              ? 74
-              : m.kind === 'iceShard' || m.kind === 'iceShardShatter'
-                ? 58
-                : m.kind === 'glacialClaw'
-                  ? 44
-                  : 38;
+        : m.kind === 'forgeRamOut'
+          ? 94
+          : m.kind === 'shockingOrb'
+            ? 84
+            : m.kind === 'beatDrop'
+              ? 80
+              : m.kind === 'shuriken'
+                ? 74
+                : m.kind === 'undertowAxe'
+                  ? 62
+                  : m.kind === 'iceShard' ||
+                      m.kind === 'iceShardShatter' ||
+                      m.kind === 'volcanicFissure' ||
+                      m.kind === 'forgeRamIn'
+                    ? 58
+                    : m.kind === 'glacialClaw'
+                      ? 44
+                      : 38;
 
     if (urg <= bestUrgency) continue;
 
-    // Evaluate both perpendicular sidestep directions
+    // Evaluate both perpendicular sidestep directions with momentum bias so bots don't jitter left/right
     const candA = towards(u, pt(u.x - dz, u.z + dx), 260, true);
     const candB = towards(u, pt(u.x + dz, u.z - dx), 260, true);
+    const hasHeading = u.dx !== 0 || u.dz !== 0;
+    const hLen = hasHeading ? Math.sqrt(u.dx * u.dx + u.dz * u.dz) : 1;
     const scoreCand = (c: Point) => {
       let s = 0;
       // Prefer moving strictly away from missile centerline
       const crossC = Math.abs((c.x - m.head.x) * dz - (c.z - m.head.z) * dx) / remLen;
       s += crossC * 2.5;
-      if (insideGroveOrEdge(c, 50)) s -= 900;
+      if (insideGroveOrEdge(c, 50, u.team)) s -= 900;
       const t = enemyTowerAt(host, u.team, c, 40);
       if (t && (cache.towerMinions.get(t.id) ?? 0) === 0) s -= 700;
+      // Keep dodging with current momentum/committed side instead of flipping 180 deg
+      if (hasHeading) {
+        const cx = c.x - u.x;
+        const cz = c.z - u.z;
+        const cLen = Math.sqrt(cx * cx + cz * cz) || 1;
+        s += ((cx * u.dx + cz * u.dz) / (cLen * hLen)) * 95;
+      }
       // Slight preference toward allied base for safety
       s -= Math.sqrt(dist2(c, home)) * 0.04;
       return s;
@@ -528,16 +722,39 @@ function findDodge(host: BotHost, cache: AiCache, u: Unit): DodgeInfo | undefine
     bestMissile = m;
   }
 
-  // 2. Ground hazards: Malignance hatefog, Lissandra blizzard, exploding Frozen Thralls
+  // 2. Ground hazards: Malignance hatefog, Lissandra blizzard, Xerath W/R strikes, Time Bombs, Thralls
   for (const z of cache.enemyZones[u.team]) {
-    if (!near(u, z, z.radius + u.radius + 30)) continue;
-    const urg = z.kind === 'hatefog' ? 54 : 42;
+    if (!near(u, z, z.radius + u.radius + 35)) continue;
+    const urg =
+      z.kind === 'arcaneBarrage'
+        ? 86
+        : z.kind === 'eyeOfDestruction'
+          ? 76
+          : z.kind === 'timeBomb'
+            ? 70
+            : z.kind === 'hatefog'
+              ? 54
+              : 42;
     if (urg > bestUrgency) {
       bestUrgency = urg;
-      bestPoint =
-        dist2(z, u) < 16
-          ? towards(u, home, 260, true)
-          : towards(z, u, z.radius + u.radius + 110, true);
+      const exitR = z.radius + u.radius + 150;
+      const away = dist2(z, u) < 16 ? towards(u, home, 280, true) : towards(z, u, exitR, true);
+      // Blend toward home only on the home-facing half of the zone, then re-project onto exitR so we never walk through the center!
+      const homeExit = towards(z, home, exitR, true);
+      const sameHalf =
+        (away.x - z.x) * (homeExit.x - z.x) + (away.z - z.z) * (homeExit.z - z.z) > 0;
+      const cand = sameHalf
+        ? towards(
+            z,
+            pt(
+              Math.round(away.x * 0.65 + homeExit.x * 0.35),
+              Math.round(away.z * 0.65 + homeExit.z * 0.35),
+            ),
+            exitR,
+            true,
+          )
+        : away;
+      bestPoint = insideGroveOrEdge(cand, 50, u.team) ? away : cand;
       bestMissile = undefined;
     }
   }
@@ -556,7 +773,7 @@ function findDodge(host: BotHost, cache: AiCache, u: Unit): DodgeInfo | undefine
   // 3. Spinning enemy Garen (ranged & squishy bots step cleanly out of the 325-unit blender!)
   if (u.hero !== 'lancelot') {
     for (const e of cache.visibleEnemies[u.team]) {
-      if (e.hero !== 'lancelot' || e.eSpinTicks <= 0) continue;
+      if (!e.alive || e.hero !== 'lancelot' || e.eSpinTicks <= 0) continue;
       if (!near(u, e, 360 + u.radius)) continue;
       const urg = isRanged(u) ? 62 : 46;
       if (urg > bestUrgency) {
@@ -587,16 +804,24 @@ function assessFight(host: BotHost, cache: AiCache, u: Unit): FightAssessment {
 
   for (const a of host.heroes) {
     if (!a.alive || a.team !== u.team || a.id === u.id || a.retreat) continue;
-    if (near(u, a, 1280)) {
+    const d2 = dist2(u, a);
+    if (d2 <= 1320 * 1320) {
       alliesNear++;
-      allyPower += heroPower(a) * (near(u, a, 850) ? 1 : 0.72);
+      // Smooth linear distance ramp (zero step discontinuity at 850/900u that caused 20Hz stance flip-flops!)
+      const d = Math.sqrt(d2);
+      const w = Math.max(0.55, Math.min(1, 1 - Math.max(0, d - 820) / 1100));
+      allyPower += heroPower(a) * w;
     }
   }
 
   for (const e of cache.visibleEnemies[u.team]) {
-    if (near(u, e, 1320)) {
+    if (!e.alive) continue;
+    const d2 = dist2(u, e);
+    if (d2 <= 1360 * 1360) {
       enemiesNear++;
-      enemyPower += heroPower(e) * (near(u, e, 900) ? 1 : 0.75);
+      const d = Math.sqrt(d2);
+      const w = Math.max(0.55, Math.min(1, 1 - Math.max(0, d - 850) / 1100));
+      enemyPower += heroPower(e) * w;
     }
   }
 
@@ -604,18 +829,24 @@ function assessFight(host: BotHost, cache: AiCache, u: Unit): FightAssessment {
   const minionWeight = Math.max(0.02, 0.11 - u.level * 0.008);
   let allyMinionsNear = 0;
   let enemyMinionsNear = 0;
-  for (const m of cache.teamMinions[u.team]) if (near(u, m, 760)) allyMinionsNear++;
-  for (const m of cache.teamMinions[1 - u.team]) if (near(u, m, 760)) enemyMinionsNear++;
+  for (const m of cache.teamMinions[u.team]) if (m.alive && near(u, m, 760)) allyMinionsNear++;
+  for (const m of cache.teamMinions[1 - u.team]) if (m.alive && near(u, m, 760)) enemyMinionsNear++;
   allyPower += allyMinionsNear * minionWeight;
   enemyPower += enemyMinionsNear * minionWeight;
 
-  // Turret safety / threat weighting
+  // Smooth turret safety / threat weighting (linear fade over 360u avoids cliff jumps at turret ring!)
   for (const t of host.towers) {
-    if (!t.alive || !near(u, t, t.range + t.radius + 160)) continue;
-    const tPower = u.level < 8 ? 2.1 : 1.15;
+    if (!t.alive) continue;
+    const inner = t.range + t.radius;
+    const outer = inner + 360;
+    const d2 = dist2(u, t);
+    if (d2 >= outer * outer) continue;
+    const d = Math.sqrt(d2);
+    const ramp = d <= inner ? 1 : (outer - d) / 360;
+    const tPower = (u.level < 8 ? 2.1 : 1.15) * ramp;
     if (t.team === u.team) allyPower += tPower;
     else if ((cache.towerMinions.get(t.id) ?? 0) === 0) enemyPower += tPower;
-    else enemyPower += 0.35;
+    else enemyPower += 0.35 * ramp;
   }
 
   const hpPct = u.hp / Math.max(1, u.max);
@@ -626,27 +857,59 @@ function assessFight(host: BotHost, cache: AiCache, u: Unit): FightAssessment {
     hpPct < 0.45;
   const garenHoldHp = u.hero === 'lancelot' && hpPct >= 0.24 && enemiesNear === 0 && u.gold < 1300;
 
-  // Hysteresis prevents flip-flopping between retreat and engage on borderline HP
+  // Hysteresis prevents flip-flopping between retreat, defensive, trade, and all-in on borderline HP/distance
   const lowThreshold = enemiesNear > alliesNear ? 0.26 : 0.19;
   if (!garenHoldHp && (hpPct < lowThreshold || lowMana)) {
+    u.aiStance = STANCE_TO_CODE.retreat;
+    u.aiStanceTick = host.tick + 12;
     return { stance: 'retreat', allyPower, enemyPower, alliesNear, enemiesNear, enemyMinionsNear };
   }
   if (enemiesNear === 0) {
+    u.aiStance = STANCE_TO_CODE.trade;
     return { stance: 'trade', allyPower, enemyPower, alliesNear, enemiesNear, enemyMinionsNear };
   }
   // Early laning (levels 1-5) requires a REAL advantage before committing to an all-in over minion waves!
   const allInRatio = u.level < 6 ? 1.38 : 1.16;
   const minAllInHp = u.level < 6 ? 0.48 : 0.35;
+  const prev = CODE_TO_STANCE[u.aiStance] ?? 'trade';
+  const holding = host.tick < u.aiStanceTick;
+
+  let stance: FightAssessment['stance'];
   if (
+    prev === 'defensive' &&
+    holding &&
+    allyPower < enemyPower * (allInRatio + 0.22) &&
+    !(alliesNear > enemiesNear && hpPct > 0.5)
+  ) {
+    stance = 'defensive';
+  } else if (
     (allyPower >= enemyPower * allInRatio && hpPct >= minAllInHp) ||
     (alliesNear > enemiesNear && hpPct > 0.38)
   ) {
-    return { stance: 'allin', allyPower, enemyPower, alliesNear, enemiesNear, enemyMinionsNear };
+    stance = 'allin';
+  } else if (
+    prev === 'allin' &&
+    allyPower >= enemyPower * (allInRatio - 0.14) &&
+    hpPct >= minAllInHp - 0.08
+  ) {
+    stance = 'allin';
+  } else if (allyPower >= enemyPower * 0.78 && hpPct > 0.3) {
+    stance =
+      prev === 'defensive' && holding && (allyPower < enemyPower * 0.88 || hpPct <= 0.36)
+        ? 'defensive'
+        : 'trade';
+  } else if (prev === 'trade' && holding && allyPower >= enemyPower * 0.68 && hpPct > 0.26) {
+    stance = 'trade';
+  } else {
+    stance = 'defensive';
   }
-  if (allyPower >= enemyPower * 0.78 && hpPct > 0.3) {
-    return { stance: 'trade', allyPower, enemyPower, alliesNear, enemiesNear, enemyMinionsNear };
+
+  const nextCode = STANCE_TO_CODE[stance];
+  if (nextCode !== u.aiStance) {
+    u.aiStance = nextCode;
+    u.aiStanceTick = host.tick + 12;
   }
-  return { stance: 'defensive', allyPower, enemyPower, alliesNear, enemiesNear, enemyMinionsNear };
+  return { stance, allyPower, enemyPower, alliesNear, enemiesNear, enemyMinionsNear };
 }
 
 // Coordinated focus-fire priority target picker (carries, wounded, CC'd, ally-focused!)
@@ -655,18 +918,35 @@ function pickPriorityHero(
   cache: AiCache,
   u: Unit,
   maxRange: number,
+  sticky = true,
 ): Unit | undefined {
   let best: Unit | undefined;
   let bestScore = -Infinity;
   const enemies = cache.visibleEnemies[u.team];
+  const stickyActive = sticky && host.tick < u.aiFocusUntil;
   for (const e of enemies) {
-    if (e.stasis > 0) continue;
+    if (!e.alive || e.stasis > 0) continue;
     const d = Math.sqrt(dist2(u, e));
-    if (d > maxRange + u.radius + e.radius) continue;
+    const isSticky = stickyActive && e.id === u.aiFocusId;
+    const limit = isSticky ? maxRange + 170 : maxRange;
+    if (d > limit + u.radius + e.radius) continue;
+
+    // Junglers en route to a camp shouldn't flip 180 deg for a full-HP enemy behind a jungle wall!
+    if (
+      u.aiGoal === AI_GOAL.JUNGLE &&
+      !isSticky &&
+      d > 680 &&
+      host.tick - u.lastHeroHit > 3 * HZ &&
+      wallBlocks(u, e, u.team) &&
+      e.hp > e.max * 0.45
+    ) {
+      continue;
+    }
 
     const effHp = e.hp + e.totalShield;
     const missingPct = 1 - Math.min(1, effHp / Math.max(1, e.max));
     let score = ROLE_PRIORITY[e.hero] * 100 + missingPct * 160;
+    if (isSticky) score += 90;
 
     // Killable target = top focus!
     const burst = estimateSpellKillBurst(u, e, host.tick);
@@ -682,7 +962,7 @@ function pickPriorityHero(
     if (e.stun > 0 || e.root > 0 || e.charm > 0) score += 85;
 
     // Peel priority: Support & Control Mage prioritize divers threatening allied ranged carries!
-    if ((u.hero === 'azura' || u.hero === 'efrigid') && heroes[e.hero].projectile === 0) {
+    if ((isSupportRole(u.hero) || u.hero === 'efrigid') && heroes[e.hero].projectile === 0) {
       for (const a of host.heroes) {
         if (
           a.alive &&
@@ -701,19 +981,29 @@ function pickPriorityHero(
     // Prefer closer reachable targets
     score -= d * 0.14;
 
-    // Penalize targets standing safely under an un-tanked enemy turret (unless 1-hit lethal)
+    // Strongly penalize targets standing safely under an un-tanked enemy turret (unless lethal)
     const t = enemyTowerAt(host, u.team, e, 20);
     if (
       t &&
       (cache.towerMinions.get(t.id) ?? 0) === 0 &&
       effHp > estimateBasicDamage(u, e, host.tick) * 1.6
     ) {
-      score -= 220;
+      score -= 360;
     }
 
     if (score > bestScore) {
       bestScore = score;
       best = e;
+    }
+  }
+  if (sticky) {
+    if (best) {
+      if (best.id !== u.aiFocusId || host.tick >= u.aiFocusUntil - 6) {
+        u.aiFocusId = best.id;
+        u.aiFocusUntil = host.tick + 18;
+      }
+    } else if (!stickyActive) {
+      u.aiFocusId = -1;
     }
   }
   return best;
@@ -735,23 +1025,32 @@ function countMinionsBlocking(
   return count;
 }
 
-// Helper: move smoothly via findPath across jungle/groves for long distances, or directly locally
+// Helper: move smoothly via findPath across walls/gates/pits, or directly when line-of-sight has safe clearance
 function moveSmart(host: BotHost, u: Unit, dest: Point) {
   if (near(u, dest, 18)) return;
-  if (near(u, dest, 540)) {
+  const end = u.chase[u.chase.length - 1];
+  const sameGoal = u.chase.length > 0 && !!end && near(end, dest, 260);
+  // Require 20u wall clearance before taking a direct shortcut so integer step rounding never oscillates at corners!
+  if (!wallBlocks(u, dest, u.team, 20)) {
     u.chase = [];
     host.botMove(u, dest);
     return;
   }
-  const end = u.chase[u.chase.length - 1];
-  if (!u.chase.length || !end || !near(end, dest, 260) || host.tick >= u.aiPathTick) {
-    u.chase = findPath(u, dest);
-    u.aiPathTick = host.tick + 16;
+  const pathBlocked = sameGoal && host.tick >= u.aiPathTick && wallBlocks(u, u.chase[0], u.team);
+  if (!sameGoal || pathBlocked) {
+    u.chase = findPath(u, dest, u.team);
+    u.aiPathTick = host.tick + 20;
   }
-  while (u.chase.length > 1 && near(u, u.chase[0], 55)) u.chase.shift();
+  // Smooth string-pulling with 20u wall clearance so corners are rounded cleanly without clipping back into walls
+  while (
+    u.chase.length > 1 &&
+    (!wallBlocks(u, u.chase[1], u.team, 20) || near(u, u.chase[0], 30))
+  ) {
+    u.chase.shift();
+  }
   const next = u.chase[0] ?? dest;
   host.botMove(u, next);
-  if (u.chase.length && near(u, next, 40)) u.chase.shift();
+  if (u.chase.length > 1 && near(u, next, 26)) u.chase.shift();
 }
 
 // March smoothly along targetLane without ever mutating u.lane (the champion's assigned role!)
@@ -778,7 +1077,7 @@ function moveAlongLane(host: BotHost, u: Unit, lane: number, back = false) {
         : bestWp;
     wpPt = routePoint(u.team, marchLane, back ? Math.max(0, u.wp - 1) : u.wp);
   }
-  if (!near(u, wpPt, 1200) && !segmentHits(prevPt, wpPt, u, 900)) {
+  if (wallBlocks(u, wpPt, u.team) || (!near(u, wpPt, 1200) && !segmentHits(prevPt, wpPt, u, 900))) {
     moveSmart(host, u, wpPt);
     if (near(u, wpPt, 240)) {
       if (back && u.wp > 1) u.wp--;
@@ -981,7 +1280,7 @@ export function planTeamMacro(host: BotHost, cache: AiCache) {
           const eThreat = visEnemies.some((e) => near(e, t, 1100));
           if (mCount >= 6 || (eThreat && mCount >= 3)) {
             const catcher = allies
-              .filter((a) => !assigned.has(a.id) && a.hero !== 'azura')
+              .filter((a) => !assigned.has(a.id) && !isSupportRole(a.hero))
               .sort((a, b) => dist2(a, t) - dist2(b, t))[0];
             if (catcher && near(catcher, t, 5400)) {
               catcher.aiGoal = AI_GOAL.DEFEND;
@@ -1243,7 +1542,7 @@ export function planTeamMacro(host: BotHost, cache: AiCache) {
       const botT1HomeD2 = dist2(botT1, home);
       for (const sup of allies) {
         if (
-          sup.hero !== 'azura' ||
+          !isSupportRole(sup.hero) ||
           sup.aiGoal === AI_GOAL.DEFEND ||
           sup.aiGoal === AI_GOAL.OBJECTIVE ||
           sup.aiGoal === AI_GOAL.ROAM
@@ -1317,13 +1616,14 @@ export function smartBotBuild(host: BotHost, u: Unit) {
 
   if (!u.canShop) return;
 
-  // Build adaptive target list for frontline juggernaut (Garen) based on enemy damage/fed threats
+  // Build adaptive target list for frontline tanks/juggernauts based on enemy damage/fed threats
   let targetBuild = builds[u.hero];
   if (u.hero === 'lancelot') {
-    const enemyAdc = host.heroes.find((h) => h.team !== u.team && h.hero === 'fee');
+    const enemyAdc = host.heroes.find((h) => h.team !== u.team && heroes[h.hero].kit === 'archer');
     const enemyMages = host.heroes.filter(
       (h) =>
-        h.team !== u.team && (h.hero === 'efrigid' || h.hero === 'masamune' || h.hero === 'azura'),
+        h.team !== u.team &&
+        (heroes[h.hero].kit === 'mage' || h.hero === 'masamune' || isSupportRole(h.hero)),
     );
     const apKills = enemyMages.reduce((s, h) => s + h.kills, 0);
     const adFed = (enemyAdc?.kills ?? 0) >= 3 || hasPassive(enemyAdc?.items ?? [], 'bloodthirster');
@@ -1370,13 +1670,23 @@ export function smartBotBuild(host: BotHost, u: Unit) {
     }
   }
 
+  const allowConsumables = !u.alive || u.inBase;
   for (let guard = 0; guard < 8; guard++) {
-    const next = pickFromBuild(u.hero, targetBuild, u.items, u.gold, host.tick, u.lane === 3);
+    const next = pickFromBuild(
+      u.hero,
+      targetBuild,
+      u.items,
+      u.gold,
+      host.tick,
+      u.lane === 3,
+      allowConsumables,
+    );
     if (next < 0 || !host.trade(u, next, 'buy')) break;
   }
 
   // Buy 1 Health Potion early if we have leftover gold (50-299g) and room
   if (
+    allowConsumables &&
     host.tick < 10 * 60 * HZ &&
     u.items.length < 6 &&
     u.gold >= 50 &&
@@ -1395,6 +1705,7 @@ function pickFromBuild(
   gold: number,
   tick: number,
   isJungler = false,
+  allowConsumables = true,
 ): number {
   const hasCore = items.some((id) => gear[id].tier === 'legendary' || gear[id].tier === 'epic');
   const opening = openingItems(hero, isJungler);
@@ -1403,7 +1714,14 @@ function pickFromBuild(
     const c = purchase(items, starter);
     if (!c.blocked && c.cost <= gold) return starter;
   }
-  if (!hasCore && tick < 20 * 60 && items.length < 3 && gold >= 50 && gold < 250) {
+  if (
+    allowConsumables &&
+    !hasCore &&
+    tick < 20 * 60 &&
+    items.length < 3 &&
+    gold >= 50 &&
+    gold < 250
+  ) {
     const pots = items.filter((id) => id === ITEM.HEALTH_POTION).length;
     const wantPots = opening.length - 1;
     if (pots < wantPots && !purchase(items, ITEM.HEALTH_POTION).blocked) {
@@ -1462,7 +1780,7 @@ function castChampionSpells(
   if (u.smiteCharges > 0 && u.smiteCd === 0 && cache.monsters.length > 0) {
     const sDmg = smiteDamage(u, tick);
     for (const m of cache.monsters) {
-      if (!m.monsterKind || !near(u, m, SMITE_RANGE + u.radius + m.radius)) continue;
+      if (!m.alive || !m.monsterKind || !near(u, m, SMITE_RANGE + u.radius + m.radius)) continue;
       const spec = monsters[m.monsterKind];
       if (spec.epic && m.hp <= sDmg) {
         if (host.botSmite(u, m.id)) return true;
@@ -2180,7 +2498,7 @@ function castChampionSpells(
       }
 
       // Enemy-cast R: lock down highest-priority carry/diver within 550 range!
-      const lockTarget = pickPriorityHero(host, cache, u, 540);
+      const lockTarget = pickPriorityHero(host, cache, u, 540, false);
       if (
         lockTarget &&
         (fight.alliesNear >= 2 || fight.stance === 'allin' || lockTarget.hp < lockTarget.max * 0.68)
@@ -2280,6 +2598,472 @@ function castChampionSpells(
     }
   }
 
+  const enemies = cache.visibleEnemies[u.team];
+  const home = bases[u.team];
+  const urgentDodge = !!dodge && dodge.urgency >= 72;
+
+  // ================= 6. CONNIE (TRISTANA — MARKSMAN) =================
+  if (u.hero === 'connie') {
+    const effR = u.effectiveRange;
+    const activeBomb = host.zones.find(
+      (z) => z.kind === 'explosiveBomb' && z.fromId === u.id && z.until > tick,
+    );
+
+    // W Rocket Jump (defensive): disengage when retreating/endangered OR leap out of lethal ultimates!
+    if (u.canCast(1, tick)) {
+      if (
+        (retreating && enemies.some((e) => e.alive && near(u, e, 650))) ||
+        (dodge && dodge.urgency >= 90 && hpPct < 0.65)
+      ) {
+        const escape = towards(u, home, 860, true);
+        host.botCast(u, 1, escape);
+        return true;
+      }
+    }
+
+    // R Buster Shot: peel close divers OR execute wounded enemy champion!
+    if (u.canCast(3, tick)) {
+      const r = Math.max(0, Math.max(1, u.ranks[3]) - 1);
+      for (const e of enemies) {
+        if (!e.alive || e.stasis > 0 || !near(u, e, effR + u.radius + e.radius)) continue;
+        const rDmg = mitigated([275, 325, 375][r] + u.bonusAd * 0.7 + u.ap, 'magic', u, e, tick);
+        const lethal = e.hp + e.totalShield <= rDmg * 1.05;
+        const diverThreat =
+          heroes[e.hero].projectile === 0 &&
+          near(u, e, 340) &&
+          (hpPct < 0.62 || fight.stance !== 'allin');
+        if (lethal || diverThreat) {
+          host.botCast(u, 3, e);
+          return true;
+        }
+      }
+    }
+
+    // E Explosive Charge: plant on priority champion in fight, enemy turret while sieging, or large monster!
+    if (u.canCast(2, tick) && !activeBomb && !retreating && !urgentDodge) {
+      if (focusHero && near(u, focusHero, effR + u.radius + focusHero.radius)) {
+        host.botCast(u, 2, focusHero);
+        return true;
+      }
+      if (
+        focusAny &&
+        (focusAny.kind === 'tower' || (focusAny.kind === 'monster' && focusAny.max >= 1200)) &&
+        near(u, focusAny, effR + u.radius + focusAny.radius) &&
+        u.mana > u.maxMana * 0.25
+      ) {
+        host.botCast(u, 2, focusAny);
+        return true;
+      }
+    }
+
+    // Q Rapid Fire: steroid whenever fighting champion, turret, or large monster!
+    if (u.canCast(0, tick)) {
+      const hitTarget = focusHero ?? focusAny;
+      if (
+        hitTarget &&
+        near(u, hitTarget, effR + u.radius + hitTarget.radius + 60) &&
+        (hitTarget.kind === 'hero' ||
+          hitTarget.kind === 'tower' ||
+          (hitTarget.kind === 'monster' && hitTarget.max >= 1200) ||
+          !!activeBomb)
+      ) {
+        host.botCast(u, 0, u);
+        return true;
+      }
+    }
+
+    // W Rocket Jump (offensive): hop in for clean lethal reset!
+    if (
+      u.canCast(1, tick) &&
+      !retreating &&
+      !urgentDodge &&
+      focusHero &&
+      fight.stance === 'allin' &&
+      hpPct > 0.55 &&
+      near(u, focusHero, 880) &&
+      !near(u, focusHero, 420)
+    ) {
+      const t = enemyTowerAt(host, u.team, focusHero, 60);
+      const safeTower = !t || (cache.towerMinions.get(t.id) ?? 0) >= 2;
+      if (safeTower && focusHero.hp < focusHero.max * 0.45) {
+        host.botCast(u, 1, focusHero);
+        return true;
+      }
+    }
+  }
+
+  // ================= 7. LEIF (ORNN — VANGUARD) =================
+  if (u.hero === 'leif') {
+    // R2 Call of the Forge God: headbutt the incoming ram straight through enemies!
+    if (u.isRecastReady(3, tick)) {
+      const ram = host.missiles.find((m) => m.id === u.ramId && m.kind === 'forgeRamIn');
+      if (ram && near(u, ram.head, 270)) {
+        const tgt = focusHero ?? enemies.find((e) => e.alive);
+        const aim = tgt ? leadTarget(u, tgt, 150, 1650, 0.8) : pt(u.x + u.dx, u.z + u.dz);
+        host.botCast(u, 3, aim);
+        return true;
+      }
+    }
+
+    // W Bellows Breath (CC shrug): reactive Unstoppable march beats offensive windups when urgent CC arrives!
+    if (u.canCast(1, tick) && dodge && dodge.urgency >= 78 && focusHero && near(u, focusHero, 550)) {
+      host.botCast(u, 1, focusHero);
+      return true;
+    }
+
+    // E Searing Charge: prioritize Q Magma Pillar knockup combo, wall knockup, or low-HP escape!
+    if (u.canCast(2, tick)) {
+      if (retreating && hpPct < 0.3 && enemies.some((e) => e.alive && near(u, e, 520))) {
+        host.botCast(u, 2, towards(u, home, 620, true));
+        return true;
+      }
+      if (focusHero && !retreating && !urgentDodge) {
+        // 1) Check our erupted Q Magma Pillar near enemy champion!
+        const pillar = host.zones.find(
+          (z) =>
+            z.kind === 'magmaPillar' &&
+            z.fromId === u.id &&
+            (z.readyAt ?? 0) <= tick &&
+            near(u, z, 620) &&
+            enemies.some((e) => e.alive && e.stasis === 0 && near(z, e, 350 + e.radius)),
+        );
+        if (pillar) {
+          const t = enemyTowerAt(host, u.team, pillar, 40);
+          if (!t || (cache.towerMinions.get(t.id) ?? 0) > 0 || focusHero.hp < focusHero.max * 0.35) {
+            host.botCast(u, 2, pillar);
+            return true;
+          }
+        }
+        // 2) Check any nearby Summoner's Rift wall (Pit, Base Rampart, Alcove, Jungle Cliff) next to enemy champion!
+        if (fight.stance === 'allin' && near(u, focusHero, 600)) {
+          const wallPt = nearestWallPoint(focusHero, 320, u.team);
+          if (wallPt && near(u, wallPt, 620) && near(wallPt, focusHero, 340)) {
+            const t = enemyTowerAt(host, u.team, wallPt, 40);
+            if (!t || (cache.towerMinions.get(t.id) ?? 0) > 0) {
+              host.botCast(u, 2, wallPt);
+              return true;
+            }
+          }
+        }
+      }
+    }
+
+    // R1 Call of the Forge God: teamfight / engage initiation from afar!
+    if (u.canCast(3, tick) && !u.isRecastReady(3, tick) && !retreating && !urgentDodge && focusHero) {
+      const d = Math.sqrt(dist2(u, focusHero));
+      if (
+        d >= 450 &&
+        d <= 2100 &&
+        (fight.stance === 'allin' ||
+          enemies.filter((e) => e.alive && near(focusHero, e, 600)).length >= 2)
+      ) {
+        host.botCast(u, 3, leadTarget(u, focusHero, 500, 1000, 0.9));
+        return true;
+      }
+    }
+
+    // W Bellows Breath: % max HP Brittle breath in close range!
+    if (u.canCast(1, tick) && !retreating && !urgentDodge) {
+      if (focusHero && near(u, focusHero, 450)) {
+        host.botCast(u, 1, focusHero);
+        return true;
+      }
+      if (
+        focusAny &&
+        (focusAny.kind === 'monster' || (focusAny.kind === 'minion' && u.mana > u.maxMana * 0.55)) &&
+        near(u, focusAny, 430)
+      ) {
+        host.botCast(u, 1, focusAny);
+        return true;
+      }
+    }
+
+    // Q Volcanic Rupture: slow & spawn magma pillar behind priority enemy!
+    if (u.canCast(0, tick) && !urgentDodge) {
+      if (focusHero && near(u, focusHero, 760)) {
+        host.botCast(u, 0, leadTarget(u, focusHero, 250, 1800, 0.55));
+        return true;
+      }
+      if (focusAny?.kind === 'monster' && near(u, focusAny, 680) && u.mana > u.maxMana * 0.35) {
+        host.botCast(u, 0, focusAny);
+        return true;
+      }
+    }
+  }
+
+  // ================= 8. YAN (ZILEAN — SUPPORT) =================
+  if (u.hero === 'yan') {
+    // R Chronoshift: highest priority — save any allied champion (or self) near lethal HP!
+    if (u.canCast(3, tick)) {
+      let saveTarget: Unit | undefined;
+      let lowestFrac = 1;
+      for (const a of host.heroes) {
+        if (
+          !a.alive ||
+          a.stasis > 0 ||
+          a.team !== u.team ||
+          a.chronoUntil > tick ||
+          !near(u, a, 900 + a.radius)
+        )
+          continue;
+        const frac = a.hp / Math.max(1, a.max);
+        const underFire =
+          enemies.some((e) => e.alive && near(a, e, 750)) ||
+          (cache.incomingDmg.get(a.id) ?? 0) >= a.hp;
+        if (underFire && frac < 0.28 && frac < lowestFrac) {
+          lowestFrac = frac;
+          saveTarget = a;
+        }
+      }
+      if (saveTarget) {
+        host.botCast(u, 3, saveTarget);
+        return true;
+      }
+    }
+
+    // W Rewind: reset Q for instant double-bomb stun combo, or reset E when retreating/chasing!
+    if (u.canCast(1, tick)) {
+      const bombedEnemy = enemies.find(
+        (e) =>
+          e.alive &&
+          host.zones.some(
+            (z) => z.kind === 'timeBomb' && z.fromId === u.id && z.targetId === e.id && z.until > tick,
+          ),
+      );
+      if (
+        (bombedEnemy && u.cooldowns[0] > 0 && u.mana >= u.skillCost(1) + u.skillCost(0)) ||
+        (retreating && u.cooldowns[2] > 0) ||
+        (fight.stance === 'allin' && u.cooldowns[0] > 3 * HZ && u.mana > u.maxMana * 0.4)
+      ) {
+        host.botCast(u, 1, u);
+        return true;
+      }
+    }
+
+    // Q Time Bomb: prioritize double-bombing an already bombed enemy for instant AoE stun!
+    if (u.canCast(0, tick) && !urgentDodge) {
+      const bombedEnemy = enemies.find(
+        (e) =>
+          e.alive &&
+          e.stasis === 0 &&
+          near(u, e, 890) &&
+          host.zones.some(
+            (z) => z.kind === 'timeBomb' && z.fromId === u.id && z.targetId === e.id && z.until > tick,
+          ),
+      );
+      if (bombedEnemy) {
+        host.botCast(u, 0, leadTarget(u, bombedEnemy, 250, 2000, 0.5));
+        return true;
+      }
+      if (focusHero && near(u, focusHero, 880)) {
+        host.botCast(u, 0, leadTarget(u, focusHero, 250, 2000, 0.55));
+        return true;
+      }
+      const soloSup = !host.heroes.some(
+        (a) => a.alive && a.team === u.team && a.id !== u.id && !isSupportRole(a.hero) && near(u, a, 920),
+      );
+      if (
+        soloSup &&
+        focusAny &&
+        (focusAny.kind === 'minion' || focusAny.kind === 'monster') &&
+        near(u, focusAny, 840) &&
+        u.mana > u.maxMana * 0.45
+      ) {
+        host.botCast(u, 0, focusAny);
+        return true;
+      }
+    }
+
+    // E Time Warp: slow priority enemy in range (sets up easy double-bomb!) OR speed up fleeing ally/self!
+    if (u.canCast(2, tick)) {
+      if (retreating && enemies.some((e) => e.alive && near(u, e, 650))) {
+        host.botCast(u, 2, u);
+        return true;
+      }
+      if (focusHero && near(u, focusHero, 550 + u.radius + focusHero.radius)) {
+        host.botCast(u, 2, focusHero);
+        return true;
+      }
+      const allyNeedSpeed = host.heroes.find(
+        (a) =>
+          a.alive &&
+          a.stasis === 0 &&
+          a.team === u.team &&
+          a !== u &&
+          near(u, a, 550 + u.radius + a.radius) &&
+          ((a.hp < a.max * 0.4 && enemies.some((e) => e.alive && near(a, e, 650))) ||
+            (heroes[a.hero].projectile === 0 && enemies.some((e) => e.alive && near(a, e, 620)))),
+      );
+      if (allyNeedSpeed) {
+        host.botCast(u, 2, allyNeedSpeed);
+        return true;
+      }
+    }
+  }
+
+  // ================= 9. HOGAN (OLAF — FIGHTER / JUNGLE) =================
+  if (u.hero === 'hogan') {
+    // R Ragnarok: instant CC cleanse when disabled OR unstoppable charge into all-in!
+    if (u.canCast(3, tick)) {
+      const ccd = u.stun > 0 || u.root > 0 || u.charm > 0 || u.silence > 0 || u.slowPct >= 35;
+      if (
+        (ccd && enemies.some((e) => e.alive && near(u, e, 850))) ||
+        (fight.stance === 'allin' && focusHero && near(u, focusHero, 560) && hpPct > 0.3)
+      ) {
+        host.botCast(u, 3, u);
+        return true;
+      }
+    }
+
+    // E Reckless Swing: massive True Damage cleave on priority champion or jungle monster!
+    if (u.canCast(2, tick) && !retreating && !urgentDodge && hpPct > 0.22) {
+      if (focusHero && near(u, focusHero, 325 + u.radius + focusHero.radius)) {
+        host.botCast(u, 2, focusHero);
+        return true;
+      }
+      if (focusAny?.kind === 'monster' && near(u, focusAny, 325 + u.radius + focusAny.radius)) {
+        host.botCast(u, 2, focusAny);
+        return true;
+      }
+    }
+
+    // W Tough It Out: AS steroid + missing-HP shield + AA reset in melee combat!
+    if (u.canCast(1, tick)) {
+      const fighting =
+        (focusHero && near(u, focusHero, 320)) ||
+        (focusAny?.kind === 'monster' &&
+          near(u, focusAny, u.effectiveRange + u.radius + focusAny.radius + 60) &&
+          hpPct < 0.85);
+      if (fighting && (hpPct < 0.82 || fight.stance === 'allin')) {
+        host.botCast(u, 1, u);
+        return true;
+      }
+    }
+
+    // Q Undertow: throw axe slightly past target for easy pickup & slow/armor shred!
+    if (u.canCast(0, tick) && !urgentDodge) {
+      if (focusHero && near(u, focusHero, 940)) {
+        const aim = leadTarget(u, focusHero, 250, 1600, 0.55);
+        const past = towards(u, aim, Math.min(980, Math.sqrt(dist2(u, aim)) + 110), true);
+        host.botCast(u, 0, past);
+        return true;
+      }
+      if (focusAny?.kind === 'monster' && near(u, focusAny, 700) && u.mana > u.maxMana * 0.2) {
+        host.botCast(u, 0, focusAny);
+        return true;
+      }
+    }
+  }
+
+  // ================= 10. BOLTON (XERATH — ARTILLERY MAGE) =================
+  if (u.hero === 'bolton') {
+    // R2 Rite of the Arcane: fire artillery lightning shots at visible low-HP / priority champions within 5000u!
+    if (u.rBarrageShots > 0 && u.rBarrageUntil > tick) {
+      // Let retreat / urgent dodge cancel R2 via normal single-step movement in stepBot!
+      if (retreating || urgentDodge) return false;
+      const closeThreat = enemies.some((e) => e.alive && near(u, e, 560));
+      let bestTgt: Unit | undefined;
+      let bestScore = -Infinity;
+      for (const e of enemies) {
+        if (!e.alive || e.stasis > 0 || !near(u, e, 4950)) continue;
+        const score = ROLE_PRIORITY[e.hero] * 100 + (1 - e.hp / Math.max(1, e.max)) * 220;
+        if (score > bestScore) {
+          bestScore = score;
+          bestTgt = e;
+        }
+      }
+      if (closeThreat || (!bestTgt && u.rBarrageUntil - tick < 8 * HZ)) {
+        // Section 9D handles cancelling R2 and stepping safely away with exactly one move!
+        return true;
+      }
+      if (u.isRecastReady(3, tick) && bestTgt) {
+        host.botCast(u, 3, leadTarget(u, bestTgt, 627, 0, 0.7));
+        return true;
+      }
+      return true;
+    }
+
+    // Q2 Arcanopulse: release beam once charged past target distance!
+    if (u.qChargeAt >= 0) {
+      const chargeR = u.boltonQRange(tick);
+      const tgt = focusHero ?? focusAny;
+      if (
+        (tgt && near(u, tgt, chargeR - 60)) ||
+        tick - u.qChargeAt >= Math.round(1.5 * HZ) ||
+        (retreating && enemies.some((e) => e.alive && near(u, e, 480)))
+      ) {
+        const aim = tgt ? leadTarget(u, tgt, 528, 0, 0.65) : pt(u.x + u.dx, u.z + u.dz);
+        host.botCast(u, 0, aim);
+        return true;
+      }
+      return false;
+    }
+
+    // E Shocking Orb: peel closing divers OR stun exposed champions with clear line of sight!
+    if (u.canCast(2, tick) && focusHero && near(u, focusHero, 1060)) {
+      const aim = leadTarget(u, focusHero, 250, 1400, 0.65);
+      const blocked = cache.teamMinions[1 - u.team].some(
+        (m) =>
+          m.alive &&
+          near(u, m, Math.sqrt(dist2(u, aim))) &&
+          segmentHits(u, aim, m, 60 + m.radius),
+      );
+      if (!blocked && (near(u, focusHero, 650) || (!retreating && !urgentDodge))) {
+        host.botCast(u, 2, aim);
+        return true;
+      }
+    }
+
+    // W Eye of Destruction: epicenter slow + burst on enemy champion (sets up easy Q/E!)
+    if (u.canCast(1, tick) && !urgentDodge) {
+      if (focusHero && near(u, focusHero, 980)) {
+        host.botCast(u, 1, leadTarget(u, focusHero, 778, 0, 0.65));
+        return true;
+      }
+      if (focusAny?.kind === 'monster' && near(u, focusAny, 900) && u.mana > u.maxMana * 0.35) {
+        host.botCast(u, 1, focusAny);
+        return true;
+      }
+      if (focusAny?.kind === 'minion' && near(u, focusAny, 900) && u.mana > u.maxMana * 0.55) {
+        const cluster = cache.teamMinions[1 - u.team].filter(
+          (m) => m.alive && near(focusAny, m, 260),
+        ).length;
+        if (cluster >= 3) {
+          host.botCast(u, 1, focusAny);
+          return true;
+        }
+      }
+    }
+
+    // Q1 Arcanopulse: start charging long-range artillery poke!
+    if (u.canCast(0, tick) && !retreating && !urgentDodge) {
+      if (focusHero && near(u, focusHero, 1400)) {
+        host.botCast(u, 0, focusHero);
+        return true;
+      }
+      if (focusAny?.kind === 'monster' && near(u, focusAny, 950) && u.mana > u.maxMana * 0.35) {
+        host.botCast(u, 0, focusAny);
+        return true;
+      }
+    }
+
+    // R1 Rite of the Arcane: anchor from safe distance to snipe wounded champions within 4600u!
+    if (
+      u.canCast(3, tick) &&
+      !retreating &&
+      !urgentDodge &&
+      !enemies.some((e) => e.alive && near(u, e, 850))
+    ) {
+      const snipeTarget = enemies.find(
+        (e) => e.alive && !e.stasis && near(u, e, 4600) && e.hp < e.max * 0.52,
+      );
+      if (snipeTarget) {
+        host.botCast(u, 3, snipeTarget);
+        return true;
+      }
+    }
+  }
+
   return false;
 }
 
@@ -2294,11 +3078,12 @@ function pickMinionPlan(host: BotHost, cache: AiCache, u: Unit, enemiesNear: num
   const foes = cache.teamMinions[1 - u.team];
   const reach = u.effectiveRange + u.radius;
   const searchR = reach + 420;
-  const isSupport = u.hero === 'azura' && hasPassive(u.items, 'worldAtlas');
+  const isSupport = isSupportRole(u.hero) && hasPassive(u.items, 'worldAtlas');
   const allyCarryNear =
     isSupport &&
     host.heroes.some(
-      (a) => a.alive && a.team === u.team && a.id !== u.id && a.hero !== 'azura' && near(u, a, 920),
+      (a) =>
+        a.alive && a.team === u.team && a.id !== u.id && !isSupportRole(a.hero) && near(u, a, 920),
     );
 
   let bestKill: Unit | undefined;
@@ -2311,6 +3096,7 @@ function pickMinionPlan(host: BotHost, cache: AiCache, u: Unit, enemiesNear: num
   const tick = host.tick;
 
   for (const m of foes) {
+    if (!m.alive) continue;
     const d = Math.sqrt(dist2(u, m));
     if (d > searchR + m.radius) continue;
     // Don't walk deep into an un-tanked enemy tower just for 1 minion!
@@ -2364,10 +3150,10 @@ function pickMinionPlan(host: BotHost, cache: AiCache, u: Unit, enemiesNear: num
     // 2. Minion dropping soon into last-hit threshold: stay positioned right next to it and wait!
     if (
       !allyCarryNear &&
-      (attackers >= 1 || dmgAfterMe > 0) &&
+      (dmgAfterMe > 0 || attackers >= 2 || (attackers >= 1 && hpAtMyHit <= myDmg * 1.55)) &&
       hpAtMyHit > myDmg &&
-      hpAtMyHit <= myDmg * 2.2 &&
-      d <= reach + m.radius + 280
+      hpAtMyHit <= myDmg * 2.0 &&
+      d <= reach + m.radius + 260
     ) {
       if (hpAtMyHit < prepLowHp) {
         prepLowHp = hpAtMyHit;
@@ -2431,6 +3217,30 @@ function pickStructureTarget(
   return best;
 }
 
+// Validate an existing dodge commit so blinks, new hazards, or opposite threats don't hold stale coordinates.
+function canKeepDodge(
+  cache: AiCache,
+  u: Unit,
+  tick: number,
+  dodge: DodgeInfo,
+  highUrgencyCap = false,
+): Point | undefined {
+  if (u.aiCommitKind !== 1 || tick >= u.aiCommitUntil) return undefined;
+  if (highUrgencyCap && dodge.urgency >= 95) return undefined;
+  const commitPt = pt(u.aiCommitX, u.aiCommitZ);
+  if (near(u, commitPt, 36) || !near(u, commitPt, 320)) return undefined;
+  if (insideGroveOrEdge(commitPt, 45, u.team)) return undefined;
+  for (const z of cache.enemyZones[u.team]) {
+    if (near(commitPt, z, z.radius + u.radius + 35)) return undefined;
+  }
+  const cx = commitPt.x - u.x,
+    cz = commitPt.z - u.z;
+  const dx = dodge.point.x - u.x,
+    dz = dodge.point.z - u.z;
+  if (cx * dx + cz * dz < 0) return undefined;
+  return commitPt;
+}
+
 // ==================== MAIN BOT TICK CONTROLLER ====================
 export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
   const tick = host.tick;
@@ -2471,8 +3281,8 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
       return;
     }
     // Recall cleanly behind nearest allied turret or safely out of vision/minion path!
-    const enemyClose = cache.visibleEnemies[u.team].some((e) => near(u, e, 1250));
-    const minionClose = cache.teamMinions[1 - u.team].some((m) => near(u, m, 900));
+    const enemyClose = cache.visibleEnemies[u.team].some((e) => e.alive && near(u, e, 1250));
+    const minionClose = cache.teamMinions[1 - u.team].some((m) => m.alive && near(u, m, 900));
     const nearestAlliedTower = host.towers
       .filter((t) => t.alive && t.team === u.team && dist2(t, home) < dist2(u, home) + 500 * 500)
       .sort((a, b) => dist2(u, a) - dist2(u, b))[0];
@@ -2500,18 +3310,21 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
     return;
   }
 
-  // 4. HIGH-PRIORITY SKILLSHOT DODGE (Ashe R, Seraphine R/E, Akali E)
+  // 4. HIGH-PRIORITY SKILLSHOT DODGE (Ashe R, Seraphine R/E, Akali E) with directional commitment
   if (dodge && dodge.urgency >= 72) {
     // Let reactive defensive abilities (Garen W, Zhonya's, Lissandra Self-R) trigger too
     if (castChampionSpells(host, cache, u, focusHero, focusHero, fight, dodge)) {
       if (u.casting || u.stasis > 0) return;
     }
-    host.botMove(u, dodge.point);
+    const kept = canKeepDodge(cache, u, tick, dodge, true);
+    const dest = kept ?? dodge.point;
+    if (!kept) commitMove(u, 1, dest, tick + 8);
+    host.botMove(u, dest);
     return;
   }
 
-  // 5. TURRET FOCUS LOCK, AGGRO & PREEMPTIVE LAST-MINION SAFETY!
-  const enemyTower = enemyTowerAt(host, u.team, u, 165);
+  // 5. TURRET FOCUS LOCK, AGGRO & PREEMPTIVE LAST-MINION SAFETY (with clean hysteresis band!)
+  const enemyTower = enemyTowerAt(host, u.team, u, 130);
   if (enemyTower) {
     const takingAggro =
       enemyTower.focus === u.id ||
@@ -2534,13 +3347,29 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
       hpPct > 0.6;
     const towerAlmostDead = enemyTower.hp < 240 && hpPct > 0.6;
     if ((takingAggro || untanked) && !lethalDive && !towerAlmostDead) {
-      // Step cleanly out of turret range so turret focus resets onto minions!
-      if (near(u, enemyTower, enemyTower.range + enemyTower.radius + 140)) {
-        const out = towards(enemyTower, u, enemyTower.range + enemyTower.radius + 230, true);
-        host.botMove(u, insideGroveOrEdge(out) ? home : out);
+      // Step decisively out of turret range (to +260) and commit for 0.5s so bots never ping-pong at the ring!
+      if (near(u, enemyTower, enemyTower.range + enemyTower.radius + 115)) {
+        const out = towards(enemyTower, u, enemyTower.range + enemyTower.radius + 260, true);
+        const safeOut = insideGroveOrEdge(out, 50, u.team) ? home : out;
+        commitMove(u, 3, safeOut, tick + 10);
+        host.botMove(u, safeOut);
         return;
       }
     }
+  }
+  // Finish an in-progress turret exit smoothly instead of immediately turning 180 deg back into turret range
+  if (u.aiCommitKind === 3 && tick < u.aiCommitUntil) {
+    const commitPt = pt(u.aiCommitX, u.aiCommitZ);
+    const nearUntanked = enemyTowerAt(host, u.team, u, 215);
+    if (
+      nearUntanked &&
+      (cache.towerMinions.get(nearUntanked.id) ?? 0) === 0 &&
+      !near(u, commitPt, 45)
+    ) {
+      host.botMove(u, commitPt);
+      return;
+    }
+    u.aiCommitKind = 0;
   }
 
   // 6. SMART GOLD-SPIKE RECALL (clear the wave FIRST, then recall with >= 1350g or Legendary spike!)
@@ -2579,7 +3408,7 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
     let bestMScore = -Infinity;
     const goalPt = pt(u.aiGoalX, u.aiGoalZ);
     for (const m of cache.monsters) {
-      if (!m.monsterKind) continue;
+      if (!m.alive || !m.monsterKind) continue;
       const spec = monsters[m.monsterKind];
       const mHome = pt(m.homeX, m.homeZ);
       // Match strictly the assigned objective (epic boss at pit) or assigned camp (by camp home, never stray Scuttle!)
@@ -2601,7 +3430,7 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
   // - Nexus / Inhibitor in reach when safe > Killable Hero > Last-Hit Minion (early lane!) > Priority Hero > Turret > Push Minion
   let primaryTarget: Unit | undefined;
   const heroInAttackRange =
-    focusHero && near(u, focusHero, u.effectiveRange + u.radius + focusHero.radius + 70);
+    !!focusHero && near(u, focusHero, u.effectiveRange + u.radius + focusHero.radius + 70);
   const lethalMinion = minionPlan.isLethal && !!minionPlan.target;
   const earlyLaning = tick < 12 * 60 * HZ;
   const heroKillable =
@@ -2612,6 +3441,28 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
     tick - u.lastHeroHit < Math.round(1.5 * HZ) &&
     heroInAttackRange &&
     fight.stance !== 'defensive';
+  // Never lock primaryTarget onto an unreachable hero hiding under an untanked enemy turret (prevents 10s freezes!)
+  const focusUntankedUnreachable =
+    !!focusHero &&
+    isUnderUntankedTower(host, cache, u, focusHero) &&
+    !(
+      heroInAttackRange &&
+      !enemyTowerAt(host, u.team, u, 20)
+    ) &&
+    !(
+      heroKillable &&
+      hpPct > 0.6 &&
+      near(u, focusHero, u.effectiveRange + u.radius + focusHero.radius + 140)
+    );
+  const focusOverChase =
+    !!focusHero &&
+    earlyLaning &&
+    fight.stance === 'trade' &&
+    !heroKillable &&
+    !near(u, focusHero, u.effectiveRange + 280);
+  const prepUrgent =
+    !!minionPlan.prepMinion &&
+    minionPlan.prepMinion.hp <= host.lastHitDamage(u, minionPlan.prepMinion) * 1.35;
 
   if (
     structureTarget &&
@@ -2619,16 +3470,24 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
     fight.stance !== 'defensive'
   ) {
     primaryTarget = structureTarget;
-  } else if (focusHero && heroKillable) {
+  } else if (focusHero && heroKillable && !focusUntankedUnreachable) {
     primaryTarget = focusHero;
-  } else if (earlyLaning && lethalMinion && minionPlan.target) {
-    // Challenger laning rule: NEVER miss a free last-hit just to trade 1 non-lethal poke!
+  } else if (
+    earlyLaning &&
+    lethalMinion &&
+    minionPlan.target &&
+    (!heroInAttackRange ||
+      near(u, minionPlan.target, u.effectiveRange + u.radius + minionPlan.target.radius + 120))
+  ) {
+    // Challenger laning rule: secure reachable last-hits without turning 180 deg away from an active trade!
     primaryTarget = minionPlan.target;
   } else if (
     focusHero &&
+    !focusUntankedUnreachable &&
+    !focusOverChase &&
     (fight.stance === 'allin' ||
       tradingBack ||
-      (fight.stance === 'trade' && heroInAttackRange && !minionPlan.prepMinion))
+      (fight.stance === 'trade' && heroInAttackRange && !prepUrgent))
   ) {
     // Early-game minion aggro discipline: don't dive into 5+ enemy minions at level 1-4 unless killing!
     const badEarlyAggro =
@@ -2646,7 +3505,7 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
     primaryTarget = minionPlan.target;
   }
   // Don't waste AA cooldown on a turret right when a minion is about to drop into last-hit HP!
-  if (!primaryTarget && structureTarget && fight.stance !== 'defensive' && !minionPlan.prepMinion) {
+  if (!primaryTarget && structureTarget && fight.stance !== 'defensive' && !prepUrgent) {
     primaryTarget = structureTarget;
   }
   if (!primaryTarget && minionPlan.target) {
@@ -2655,15 +3514,12 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
   if (
     !primaryTarget &&
     focusHero &&
+    !focusUntankedUnreachable &&
     fight.stance === 'trade' &&
-    !minionPlan.prepMinion &&
-    near(u, focusHero, u.effectiveRange + (u.hero === 'azura' ? 270 : 220))
+    !prepUrgent &&
+    near(u, focusHero, u.effectiveRange + (isSupportRole(u.hero) ? 270 : 220))
   ) {
-    const safeSupPoke =
-      u.hero !== 'azura' ||
-      (fight.enemyMinionsNear < 6 &&
-        (!enemyTowerAt(host, u.team, focusHero, 20) ||
-          (cache.towerMinions.get(enemyTowerAt(host, u.team, focusHero, 20)!.id) ?? 0) > 0));
+    const safeSupPoke = !isSupportRole(u.hero) || fight.enemyMinionsNear < 6;
     if (safeSupPoke) primaryTarget = focusHero;
   }
 
@@ -2687,12 +3543,20 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
   // 9. SPECIAL CHANNEL / PASSIVE MOVEMENT STATES
   // A) Garen E Judgment Spin: glue tightly onto priority champion (+25% nearest damage & 6-hit shred!)
   if (u.hero === 'lancelot' && u.eSpinTicks > 0) {
-    const spinTarget = focusHero ?? primaryTarget;
+    const spinTarget =
+      focusHero ??
+      primaryTarget ??
+      cache.teamMinions[1 - u.team].find((m) => near(u, m, 520)) ??
+      cache.monsters.find((m) => near(u, m, 520));
     if (spinTarget?.alive) {
       const lead = pt(spinTarget.x + spinTarget.vx * 3, spinTarget.z + spinTarget.vz * 3);
-      if (!near(u, lead, 95)) host.botMove(u, lead);
+      if (!near(u, lead, 85)) host.botMove(u, lead);
+      return;
     }
-    return;
+    if (u.isRecastReady(2, tick)) {
+      host.botCast(u, 2, u);
+      return;
+    }
   }
 
   // B) Akali Assassin's Mark Ring: intentionally step across 500-unit ring edge to arm Swinging Kama!
@@ -2703,7 +3567,7 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
       // Step out quickly whenever close to ring edge (or during AA cooldown if >= 200 from center)!
       if (distFromCenter >= 320 || (u.attackMs > 0 && distFromCenter >= 200)) {
         const edgeOut = towards(ring, u, ring.radius + 70, true);
-        if (!insideGroveOrEdge(edgeOut) && !enemyTowerAt(host, u.team, edgeOut, 10)) {
+        if (!insideGroveOrEdge(edgeOut, 45, u.team) && !enemyTowerAt(host, u.team, edgeOut, 10)) {
           host.botMove(u, edgeOut);
           return;
         }
@@ -2711,67 +3575,127 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
     }
   }
 
-  // C) Akali Twilight Shroud Stealth Dance: weave unpredictably inside smoke while recovering Energy/CDs!
+  // C) Akali Twilight Shroud Stealth Dance: weave smoothly inside smoke while recovering Energy/CDs!
   if (u.hero === 'masamune' && u.invis && (u.mana < 70 || u.attackMs > 0)) {
     const shroud = cache.shrouds.get(u.id);
     if (shroud && focusHero && near(u, focusHero, 650)) {
-      const ang =
-        Math.atan2(focusHero.z - shroud.z, focusHero.x - shroud.x) + (tick % 40 < 20 ? 1.4 : -1.4);
+      const dir = nextStrafeDir(u, tick);
+      const ang = Math.atan2(focusHero.z - shroud.z, focusHero.x - shroud.x) + dir * 1.35;
       const dancePt = pt(
         Math.round(shroud.x + Math.cos(ang) * 220),
         Math.round(shroud.z + Math.sin(ang) * 220),
       );
-      host.botMove(u, dancePt);
+      if (!near(u, dancePt, 35)) host.botMove(u, dancePt);
       return;
+    }
+  }
+
+  // D) Bolton Rite of the Arcane: remain anchored while firing, or cancel & step back on close threat!
+  if (u.hero === 'bolton' && u.rBarrageShots > 0 && u.rBarrageUntil > tick) {
+    const closeThreat = cache.visibleEnemies[u.team].some((e) => e.alive && near(u, e, 560));
+    const anyTarget = cache.visibleEnemies[u.team].some(
+      (e) => e.alive && e.stasis === 0 && near(u, e, 4950),
+    );
+    if (closeThreat || (!anyTarget && u.rBarrageUntil - tick < 8 * HZ)) {
+      host.botMove(u, towards(u, home, 280, true));
+      return;
+    }
+    return;
+  }
+
+  // E) Hogan Undertow Axe Pickup: step cleanly onto nearby dropped axe to reset Undertow!
+  if (u.hero === 'hogan' && u.cooldowns[0] > 0 && fight.stance !== 'retreat') {
+    const axe = host.zones.find(
+      (z) => z.kind === 'droppedAxe' && z.fromId === u.id && near(u, z, 420),
+    );
+    if (axe && (u.attackMs > 0 || !primaryTarget || !near(u, primaryTarget, u.effectiveRange + 120))) {
+      const t = enemyTowerAt(host, u.team, axe, 20);
+      if (!t || (cache.towerMinions.get(t.id) ?? 0) > 0) {
+        host.botMove(u, axe);
+        return;
+      }
     }
   }
 
   // 10. SECONDARY DODGING (medium-urgency skillshots/zones during attack cooldown or idle)
   if (dodge && (u.attackMs > 0 || !primaryTarget || dodge.urgency >= 54)) {
-    host.botMove(u, dodge.point);
+    const kept = canKeepDodge(cache, u, tick, dodge, false);
+    const dest = kept ?? dodge.point;
+    if (!kept) commitMove(u, 1, dest, tick + 7);
+    host.botMove(u, dest);
     return;
   }
 
-  // 11. DEFENSIVE SPACING / DISENGAGE (outnumbered or losing fight — respect threat's attack range so we don't feed!)
+  // 11. DEFENSIVE SPACING / TETHERING (smooth deadband — never bounces back into danger every tick!)
   if (fight.stance === 'defensive' && focusHero) {
     const dToThreat = Math.sqrt(dist2(u, focusHero));
     const threatBuffer =
       fight.enemiesNear > fight.alliesNear
-        ? focusHero.effectiveRange + (u.hero === 'azura' ? 170 : 90)
+        ? focusHero.effectiveRange + focusHero.radius + u.radius + (isSupportRole(u.hero) ? 140 : 75)
         : 0;
     const safeRange = Math.max(
-      isRanged(u) ? Math.round(u.effectiveRange * 0.96) : 520,
+      isRanged(u) ? Math.round((u.effectiveRange + u.radius + focusHero.radius) * 0.92) : 540,
       threatBuffer,
     );
     if (
       isRanged(u) &&
       fight.enemiesNear <= fight.alliesNear &&
       u.attackMs === 0 &&
-      near(u, focusHero, u.effectiveRange + u.radius + focusHero.radius)
+      near(u, focusHero, u.effectiveRange + u.radius + focusHero.radius) &&
+      !isUnderUntankedTower(host, cache, u, focusHero)
     ) {
       host.botStrike(u, focusHero);
       return;
     }
-    if (dToThreat < safeRange) {
-      const back = towards(focusHero, u, safeRange + 140, true);
+    // Step back cleanly if inside safeRange - 25 (or continuing an active defensive disengage commit)
+    const activeBack = u.aiCommitKind === 2 && tick < u.aiCommitUntil;
+    if (dToThreat < safeRange - 25 || (activeBack && dToThreat < safeRange + 75)) {
+      const back = towards(focusHero, u, safeRange + 170, true);
       const blend = pt(
         Math.round(back.x * 0.72 + home.x * 0.28),
         Math.round(back.z * 0.72 + home.z * 0.28),
       );
-      const dest = towards(u, blend, 260, true);
-      host.botMove(u, insideGroveOrEdge(dest) ? home : dest);
+      let dest = towards(u, blend, 260, true);
+      // Never step straight back into an active enemy ground hazard (prevents dodge <-> defensive ping-pong!)
+      const stepIntoZone = cache.enemyZones[u.team].find((z) =>
+        near(dest, z, z.radius + u.radius + 55),
+      );
+      if (stepIntoZone) {
+        const alt = weaveStep(host, cache, u, stepIntoZone);
+        if (alt) dest = alt;
+      }
+      const safeDest = insideGroveOrEdge(dest, 50, u.team) ? home : dest;
+      if (!activeBack) commitMove(u, 2, safeDest, tick + 8);
+      moveSmart(host, u, safeDest);
+      return;
+    }
+    // Inside the defensive tether buffer [safeRange - 25 .. safeRange + 185]:
+    // Do NOT fall through to march straight back into the threat! Farm safe minions or weave laterally.
+    if (dToThreat < safeRange + 185) {
+      if (
+        primaryTarget &&
+        primaryTarget.kind === 'minion' &&
+        near(u, primaryTarget, u.effectiveRange + u.radius + primaryTarget.radius)
+      ) {
+        if (u.attackMs <= 0) {
+          host.botStrike(u, primaryTarget);
+          return;
+        }
+      }
+      const weave = weaveStep(host, cache, u, focusHero);
+      if (weave) host.botMove(u, weave);
       return;
     }
   }
 
-  // 12. ACTIVE COMBAT EXECUTION & ORB-WALKING / KITING
+  // 12. ACTIVE COMBAT EXECUTION & HUMAN-LIKE ORB-WALKING / KITING
   if (primaryTarget) {
-    // Ranged bots must step inside a neutral monster's leash ring BEFORE firing so they NEVER trigger patience drain!
+    // Ranged bots must path cleanly INSIDE a neutral monster's pit & leash ring BEFORE firing!
     if (isRanged(u) && primaryTarget.kind === 'monster') {
       const mHome = pt(primaryTarget.homeX, primaryTarget.homeZ);
-      const safeLeash = Math.max(240, primaryTarget.leash - 65);
-      if (!near(u, mHome, safeLeash)) {
-        moveSmart(host, u, towards(mHome, u, Math.max(200, primaryTarget.leash - 140)));
+      const safeLeash = Math.max(240, primaryTarget.leash - 85);
+      if (wallBlocks(u, mHome, u.team) || !near(u, mHome, safeLeash)) {
+        moveSmart(host, u, monsterStandPoint(u, primaryTarget));
         return;
       }
     }
@@ -2784,35 +3708,44 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
       return;
     }
 
-    // ORB-WALKING / KITING DURING ATTACK COOLDOWN (smooth deadzone band prevents back-and-forth jitter!)
-    if (inRange && u.attackMs > 0) {
+    // ORB-WALKING / KITING / HUMAN WEAVING DURING ATTACK COOLDOWN
+    // Note: if we just kited slightly past max range while attackMs > 220, keep kiting/weaving smoothly
+    // instead of instantly flipping 180 deg back into the enemy before our attack is even ready!
+    const orbWalkWindow =
+      u.attackMs > 0 &&
+      (inRange || (isRanged(u) && u.attackMs > 220 && near(u, primaryTarget, reach + 160)));
+    if (orbWalkWindow) {
       if (isRanged(u)) {
-        // When fighting a neutral camp / Dragon / Baron, stay cleanly INSIDE its leash radius so we NEVER reset it!
+        // When fighting a neutral camp / Dragon / Baron, stay steady INSIDE the open pit & leash ring!
         if (primaryTarget.kind === 'monster') {
           const mHome = pt(primaryTarget.homeX, primaryTarget.homeZ);
-          if (!near(u, mHome, Math.max(260, primaryTarget.leash - 130))) {
-            host.botMove(u, towards(mHome, u, Math.max(220, primaryTarget.leash - 180)));
+          if (wallBlocks(u, mHome, u.team) || !near(u, mHome, Math.max(240, primaryTarget.leash - 105))) {
+            moveSmart(host, u, monsterStandPoint(u, primaryTarget));
           }
           return;
         }
-        // Find closest dangerous enemy hero to space away from!
+        // Find closest visible enemy champion to space / orb-walk around
         let closestThreat: Unit | undefined;
         let lowD2 = Infinity;
         for (const e of cache.visibleEnemies[u.team]) {
+          if (!e.alive) continue;
           const d2 = dist2(u, e);
           if (d2 < lowD2) {
             lowD2 = d2;
             closestThreat = e;
           }
         }
-        if (closestThreat) {
+        if (closestThreat && lowD2 <= 1120 * 1120) {
           const d = Math.sqrt(lowD2);
+          const meleeThreat = heroes[closestThreat.hero].projectile === 0;
+          // Center-to-center ideal spacing (properly includes both unit radii!)
           const ideal = Math.round(
-            u.effectiveRange * (heroes[closestThreat.hero].projectile === 0 ? 0.92 : 0.88),
+            (u.effectiveRange + u.radius + closestThreat.radius) * (meleeThreat ? 0.9 : 0.87),
           );
-          if (d < ideal - 60) {
-            // Kite cleanly away from closing enemy (biased slightly toward allied base/allies)!
-            const away = towards(closestThreat, u, ideal + 120, true);
+          const activeKite = u.aiCommitKind === 2 && tick < u.aiCommitUntil;
+          if (d < ideal - 55 || (activeKite && d < ideal + 20)) {
+            // Kite cleanly away from closing enemy with short commitment so we never flip away<->weave!
+            const away = towards(closestThreat, u, ideal + 135, true);
             const safeStep = towards(
               u,
               pt(
@@ -2822,11 +3755,18 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
               220,
               true,
             );
-            if (!insideGroveOrEdge(safeStep) && !enemyTowerAt(host, u.team, safeStep, 20)) {
+            if (!insideGroveOrEdge(safeStep, 50, u.team) && !enemyTowerAt(host, u.team, safeStep, 20)) {
+              if (!activeKite) commitMove(u, 2, safeStep, tick + 7);
               host.botMove(u, safeStep);
               return;
             }
-          } else if (primaryTarget.kind === 'hero' && fight.stance === 'allin' && d > ideal + 50) {
+          } else if (
+            primaryTarget.kind === 'hero' &&
+            (fight.stance === 'allin' ||
+              (fight.stance === 'trade' &&
+                hpPct > closestThreat.hp / Math.max(1, closestThreat.max) + 0.14)) &&
+            d > ideal + 55
+          ) {
             // Chase-kite forward along fleeing target's trajectory!
             const chasePt = pt(
               primaryTarget.x + primaryTarget.vx * 6,
@@ -2837,64 +3777,86 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
               host.botMove(u, chasePt);
               return;
             }
+          } else if (u.attackMs >= 120) {
+            // In ideal spacing sweet spot: smoothly strafe/orb-walk laterally like a human player!
+            const weave = weaveStep(host, cache, u, closestThreat, {
+              center: primaryTarget,
+              radius: Math.max(180, reach + 40),
+            });
+            if (weave) {
+              host.botMove(u, weave);
+              return;
+            }
           }
         }
-      } else if (primaryTarget.kind === 'hero' && !near(u, primaryTarget, 120)) {
-        // Melee orb-walk: keep stepping ahead of fleeing target between auto-attacks!
-        const ahead = pt(
-          primaryTarget.x + primaryTarget.vx * 5,
-          primaryTarget.z + primaryTarget.vz * 5,
-        );
-        host.botMove(u, ahead);
-        return;
+      } else if (primaryTarget.kind === 'hero') {
+        // Melee orb-walk: step smoothly ahead of target's escape path between auto-attacks!
+        const movingAway = Math.abs(primaryTarget.vx) + Math.abs(primaryTarget.vz) >= 4;
+        const ahead = movingAway
+          ? pt(primaryTarget.x + primaryTarget.vx * 5, primaryTarget.z + primaryTarget.vz * 5)
+          : towards(primaryTarget, bases[primaryTarget.team], 75);
+        if (!near(u, ahead, 80)) {
+          const tAhead = enemyTowerAt(host, u.team, ahead, 15);
+          if (!tAhead || (cache.towerMinions.get(tAhead.id) ?? 0) > 0) {
+            host.botMove(u, ahead);
+            return;
+          }
+        }
       }
       return;
     }
 
     // Move into attack range (ranged bots stop cleanly at max home-side range; never pull monsters out of leash!)
     if (!inRange) {
-      const targetTower = enemyTowerAt(host, u.team, primaryTarget, 0);
+      const targetTower = enemyTowerAt(host, u.team, primaryTarget, 60);
       const untankedTargetTower =
         targetTower && (cache.towerMinions.get(targetTower.id) ?? 0) === 0;
       if (untankedTargetTower && primaryTarget.kind !== 'tower') {
-        const hold = towards(targetTower, u, targetTower.range + targetTower.radius + 160, true);
-        host.botMove(u, hold);
+        const safeR = targetTower.range + targetTower.radius + 200;
+        if (near(u, targetTower, safeR - 45)) {
+          const hold = towards(targetTower, u, safeR + 60, true);
+          const safeHold = insideGroveOrEdge(hold, 50, u.team) ? home : hold;
+          commitMove(u, 3, safeHold, tick + 10);
+          host.botMove(u, safeHold);
+          return;
+        }
+        // Already safely outside the untanked tower: weave gently instead of bouncing into the tower ring!
+        const weave = weaveStep(host, cache, u, targetTower);
+        if (weave) host.botMove(u, weave);
         return;
-      }
-      if (
-        primaryTarget.kind === 'hero' &&
-        earlyLaning &&
-        fight.stance === 'trade' &&
-        !heroKillable &&
-        !near(u, primaryTarget, u.effectiveRange + 280)
-      ) {
-        // Don't over-chase a non-killable lane opponent deep across the lane during early laning!
       } else if (isRanged(u) && primaryTarget.kind === 'minion') {
         const safeStand = towards(primaryTarget, home, Math.round(u.effectiveRange * 0.88));
         moveSmart(host, u, safeStand);
+        return;
       } else if (isRanged(u) && primaryTarget.kind === 'monster') {
-        // Stand inside the monster's leash radius so ranged attacks never trigger patience drain!
-        const mHome = pt(primaryTarget.homeX, primaryTarget.homeZ);
-        const standR = Math.min(
-          Math.round(u.effectiveRange * 0.85),
-          Math.max(220, primaryTarget.leash - 150),
-        );
-        moveSmart(host, u, towards(mHome, u, standR));
+        moveSmart(host, u, monsterStandPoint(u, primaryTarget));
+        return;
       } else {
         moveSmart(host, u, primaryTarget);
+        return;
       }
-      return;
     }
   }
 
-  // 13. WAITING FOR LAST-HIT (pre-position cleanly with smooth deadzone — zero twitching!)
+  // 13. WAITING FOR LAST-HIT (pre-position cleanly + subtle human micro-spacing when enemies are nearby!)
   if (minionPlan.prepMinion) {
     const pm = minionPlan.prepMinion;
     const idealDist = isRanged(u) ? Math.round(u.effectiveRange * 0.85) : 145;
     const dPm = Math.sqrt(dist2(u, pm));
     if (dPm > idealDist + pm.radius + 75 || (isRanged(u) && dPm < idealDist - 130)) {
       const stand = towards(pm, home, idealDist);
-      if (!enemyTowerAt(host, u.team, stand, 10)) host.botMove(u, stand);
+      if (!enemyTowerAt(host, u.team, stand, 15)) {
+        host.botMove(u, stand);
+        return;
+      }
+    }
+    if (focusHero && near(u, focusHero, 950)) {
+      // Keep moving subtly like a real laner waiting for a CS instead of freezing motionless!
+      const tether = weaveStep(host, cache, u, focusHero, {
+        center: pm,
+        radius: idealDist + pm.radius + 80,
+      });
+      if (tether) host.botMove(u, tether);
     }
     return;
   }
@@ -2920,7 +3882,7 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
     // Escort safely 260 units behind our frontmost allied minion until waves meet (parallel duo spread in Bot)!
     const baseEscort = towards(frontMinion, home, 280);
     const escortPt =
-      u.hero === 'azura' && u.lane === 2 ? towards(baseEscort, pt(0, 0), 190) : baseEscort;
+      isSupportRole(u.hero) && u.lane === 2 ? towards(baseEscort, pt(0, 0), 190) : baseEscort;
     if (!near(u, escortPt, 140)) moveSmart(host, u, escortPt);
     return;
   }
@@ -2937,7 +3899,15 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
       host.botRecall(u);
       return;
     }
-    if (!near(u, defPt, 240)) moveSmart(host, u, defPt);
+    if (!near(u, defPt, 240)) {
+      moveSmart(host, u, defPt);
+      return;
+    }
+    // Once at defend point, actively engage any nearby threat or wave instead of standing still!
+    const nearThreat =
+      cache.visibleEnemies[u.team].find((e) => e.alive && near(u, e, 1600)) ??
+      cache.teamMinions[1 - u.team].find((m) => m.alive && near(u, m, 1400));
+    if (nearThreat) moveSmart(host, u, nearThreat);
     return;
   }
 
@@ -2958,13 +3928,20 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
       if (!near(u, waitSpot, 180)) moveSmart(host, u, waitSpot);
       return;
     }
-    if (!near(u, pitPt, 220)) moveSmart(host, u, pitPt);
+    if (!near(u, pitPt, 220) || wallBlocks(u, pitPt, u.team)) moveSmart(host, u, pitPt);
     return;
   }
 
   if (u.aiGoal === AI_GOAL.JUNGLE) {
     const campPt = pt(u.aiGoalX, u.aiGoalZ);
-    if (!near(u, campPt, 200)) moveSmart(host, u, campPt);
+    if (!near(u, campPt, 200) || wallBlocks(u, campPt, u.team)) {
+      moveSmart(host, u, campPt);
+      return;
+    }
+    // If camp is empty/respawning and an enemy is nearby, respond instead of standing frozen!
+    if (focusHero && fight.stance !== 'defensive' && !focusUntankedUnreachable) {
+      moveSmart(host, u, focusHero);
+    }
     return;
   }
 
@@ -2976,81 +3953,148 @@ export function stepBot(host: BotHost, cache: AiCache, u: Unit) {
   }
 
   if (u.aiGoal === AI_GOAL.SUPPORT) {
-    // Support holds a comfortable parallel Bot-lane zone (wide 520u deadzone) + active poke posture!
+    // Support keeps parallel Bot-lane presence with strict inner/outer hysteresis (zero zone-edge ping-pong!)
     const zonePt = pt(u.aiGoalX, u.aiGoalZ);
-    if (!near(u, zonePt, 520)) {
+    const returningToZone = u.aiCommitKind === 4 && tick < u.aiCommitUntil;
+    if (!near(u, zonePt, 460) || (returningToZone && !near(u, zonePt, 240))) {
+      if (!returningToZone) commitMove(u, 4, zonePt, tick + 16);
       moveSmart(host, u, zonePt);
       return;
     }
-    // Inside the zone: if an enemy laner is visible in poke reach and we aren't outnumbered,
-    // step smoothly into Q/E/Harmony-Notes range instead of standing motionless!
-    if (focusHero && fight.stance !== 'defensive' && near(u, focusHero, 1050)) {
+    if (returningToZone) u.aiCommitKind = 0;
+
+    // Inside the parallel zone: actively maintain poke spacing or weave strictly INSIDE radius 330 (< 460!)
+    if (focusHero && fight.stance !== 'defensive' && near(u, focusHero, 1080)) {
       const d = Math.sqrt(dist2(u, focusHero));
-      if (d > 760) {
+      if (d > 800) {
         const stepUp = towards(u, focusHero, 180);
         const t = enemyTowerAt(host, u.team, stepUp, 40);
         if (
-          !insideGroveOrEdge(stepUp) &&
+          !insideGroveOrEdge(stepUp, 50, u.team) &&
           (!t || (cache.towerMinions.get(t.id) ?? 0) > 0) &&
-          near(stepUp, zonePt, 580)
+          near(stepUp, zonePt, 330)
         ) {
           host.botMove(u, stepUp);
+          return;
         }
-      } else if (d < 520) {
+      } else if (d < 460) {
         const stepBack = towards(focusHero, u, 640, true);
-        if (!insideGroveOrEdge(stepBack) && near(stepBack, zonePt, 560)) {
+        if (!insideGroveOrEdge(stepBack, 50, u.team) && near(stepBack, zonePt, 330)) {
           host.botMove(u, stepBack);
+          return;
+        }
+      } else {
+        const weave = weaveStep(host, cache, u, focusHero, { center: zonePt, radius: 320 });
+        if (weave) {
+          host.botMove(u, weave);
+          return;
         }
       }
+    } else if (cache.teamMinions[1 - u.team].some((m) => near(u, m, 900))) {
+      // Gently hover inside radius 260 (< 460!) alongside the wave instead of freezing or bouncing!
+      const weave = weaveStep(host, cache, u, home, { center: zonePt, radius: 260 });
+      if (weave) host.botMove(u, weave);
     }
     return;
   }
 
   const targetLane = u.aiLane >= 0 ? u.aiLane : u.lane;
 
-  // Before walking past the front enemy turret with no allied wave nearby, wait in a role-spread crescent!
-  const nextEnemyTower = host.towers
-    .filter((t) => t.alive && t.team !== u.team && t.lane === targetLane && !host.locked(t))
-    .sort((a, b) => a.tier - b.tier)[0];
+  // NEVER march into ANY live untanked enemy turret (even locked turrets or off-lane turrets approached via jungle!) —
+  // hold cleanly outside turret range in a role-spread crescent so bots never ping-pong at the turret edge!
+  const nextEnemyTower =
+    enemyTowerAt(host, u.team, u, 420) ??
+    host.towers
+      .filter((t) => t.alive && t.team !== u.team && t.lane === targetLane && !host.locked(t))
+      .sort((a, b) => a.tier - b.tier)[0];
   if (
     nextEnemyTower &&
-    near(u, nextEnemyTower, nextEnemyTower.range + nextEnemyTower.radius + 360) &&
+    !(nextEnemyTower.hp < 240 && hpPct > 0.6 && !host.locked(nextEnemyTower)) &&
+    near(u, nextEnemyTower, nextEnemyTower.range + nextEnemyTower.radius + 420) &&
     (cache.towerMinions.get(nextEnemyTower.id) ?? 0) === 0
   ) {
-    const waveApproaching = cache.teamMinions[u.team].some(
-      (m) => m.lane === targetLane && near(m, nextEnemyTower, 1900),
+    // Role-specific siege wait depth: always well outside section 5's +115 trigger (zero oscillation!)
+    // Step back along the actual lane route (never diagonally into side-lane jungle cliffs toward home!)
+    const kit = heroes[u.hero].kit;
+    const depth =
+      isTankRole(u.hero) ? 245 : kit === 'assassin' ? 255 : isSupportRole(u.hero) ? 305 : 325;
+    const latSign =
+      isTankRole(u.hero) || kit === 'mage'
+        ? -1
+        : kit === 'assassin' || kit === 'archer'
+          ? 1
+          : 0;
+    const towerLane = nextEnemyTower.lane >= 0 && nextEnemyTower.lane < 3 ? nextEnemyTower.lane : targetLane;
+    let bestWp = 1;
+    let bestWpD2 = Infinity;
+    for (let wi = 1; wi <= LANE_LAST; wi++) {
+      const d2 = dist2(nextEnemyTower, routePoint(u.team, towerLane, wi));
+      if (d2 < bestWpD2) {
+        bestWpD2 = d2;
+        bestWp = wi;
+      }
+    }
+    const backAnchor = routePoint(u.team, towerLane, Math.max(0, bestWp - 1));
+    const safeClear = nextEnemyTower.range + nextEnemyTower.radius + 150;
+    let baseWait = towards(
+      nextEnemyTower,
+      backAnchor,
+      nextEnemyTower.range + nextEnemyTower.radius + depth,
+      true,
     );
-    if (waveApproaching) {
-      // Role-specific siege formation: melee frontliners forward, ranged carries/enchanters fanned behind!
-      const depth =
-        u.hero === 'lancelot' ? 175 : u.hero === 'masamune' ? 190 : u.hero === 'azura' ? 255 : 275;
-      const latSign =
-        u.hero === 'lancelot' || u.hero === 'efrigid'
-          ? -1
-          : u.hero === 'masamune' || u.hero === 'fee'
-            ? 1
-            : 0;
-      const baseWait = towards(
+    if (
+      insideGroveOrEdge(baseWait, 55, u.team) ||
+      wallBlocks(nextEnemyTower, baseWait, u.team) ||
+      segmentHits(u, baseWait, nextEnemyTower, safeClear)
+    ) {
+      baseWait = towards(
         nextEnemyTower,
-        home,
+        u,
         nextEnemyTower.range + nextEnemyTower.radius + depth,
         true,
       );
-      let waitPt = baseWait;
-      if (latSign !== 0) {
-        const dx = baseWait.x - nextEnemyTower.x;
-        const dz = baseWait.z - nextEnemyTower.z;
-        const side = towards(
-          baseWait,
-          pt(baseWait.x - dz * latSign, baseWait.z + dx * latSign),
-          170,
-          true,
-        );
-        if (!insideGroveOrEdge(side, 60)) waitPt = side;
-      }
-      if (!near(u, waitPt, 140)) host.botMove(u, waitPt);
+      if (insideGroveOrEdge(baseWait, 55, u.team)) baseWait = towards(u, home, 260, true);
+    }
+    let waitPt = baseWait;
+    if (latSign !== 0) {
+      const dx = baseWait.x - nextEnemyTower.x;
+      const dz = baseWait.z - nextEnemyTower.z;
+      const side = towards(
+        baseWait,
+        pt(baseWait.x - dz * latSign, baseWait.z + dx * latSign),
+        170,
+        true,
+      );
+      if (
+        !insideGroveOrEdge(side, 60, u.team) &&
+        !wallBlocks(baseWait, side, u.team) &&
+        !segmentHits(u, side, nextEnemyTower, safeClear)
+      )
+        waitPt = side;
+    }
+    if (!near(u, waitPt, 190)) {
+      moveSmart(host, u, waitPt);
       return;
     }
+    // Waiting for next wave with gold to spend and no danger: take a clean reset recall!
+    const waveApproaching = cache.teamMinions[u.team].some(
+      (m) => m.lane === targetLane && near(m, nextEnemyTower, 2200),
+    );
+    if (
+      !waveApproaching &&
+      fight.enemiesNear === 0 &&
+      tick - u.lastHit > 4 * HZ &&
+      (u.gold >= 950 || hpPct < 0.55 || manaPct < 0.3)
+    ) {
+      host.botRecall(u);
+      return;
+    }
+    if (focusHero && near(u, focusHero, 1100)) {
+      // Weave radius (130) stays strictly inside outer return radius (190) -> zero ping-pong!
+      const weave = weaveStep(host, cache, u, nextEnemyTower, { center: waitPt, radius: 130 });
+      if (weave) host.botMove(u, weave);
+    }
+    return;
   }
 
   moveAlongLane(host, u, targetLane, false);

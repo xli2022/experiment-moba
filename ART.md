@@ -18,9 +18,9 @@ Use case: stylized-concept. Make a single clean cutout of a hand-painted, blank 
 
 Athena's World 1 [map music](assets/audio/world1-map.mp3) loops during hero selection and in multiplayer rooms. The [battle music](assets/audio/world1-battle.mp3) plays during matches. The game decodes only the current theme and keeps its position through mute, tab switches and solo pauses.
 
-The [hero voice bank](assets/audio/hero-voices.mp3) holds 53 recordings. [Voice cues](src/ui/heroVoice.ts) rotate through each hero's lines for selection, movement, spell releases, kills, deaths and respawns. Combat speech follows the local hero. The game spaces out repeated movement and cast responses.
+The [hero voice bank](assets/audio/hero-voices.mp3) holds 104 recordings across all ten heroes. [Voice cues](src/ui/heroVoice.ts) rotate through each hero's lines for selection, movement, spell releases, kills, deaths and respawns. Combat speech follows the local hero. The game spaces out repeated movement and cast responses.
 
-To rebuild these three files and the [voice offsets](src/ui/voiceBank.ts), run `node scripts/import-athena-audio.mjs <path-to-athena>` from this project with FFmpeg on your path. The [importer](scripts/import-athena-audio.mjs) reads `client/Assets/World1/Music` and the five heroes' `Sounds/AudioClips/VO` folders. Azura's death prefab references two more clips in `client/Assets/Unused/Audio`. The regular build needs only the files in this repository.
+To rebuild these three files and the [voice offsets](src/ui/voiceBank.ts), run `node scripts/import-athena-audio.mjs <path-to-athena>` from this project with FFmpeg on your path (or `FFMPEG=<path>`). The [importer](scripts/import-athena-audio.mjs) reads `client/Assets/World1/Music` and all ten heroes' `Sounds/AudioClips/VO` folders (excluding Necro Connie's `Connie2` clips). Azura's death prefab and Leif's second death take also pull from `client/Assets/Unused/Audio`. The regular build needs only the files in this repository.
 
 ## Sound effects
 
@@ -32,9 +32,9 @@ The Sound plugin generated a sequence of isolated fantasy combat effects. [The m
 
 [Sculpt](src/render/sculpt.ts) builds vertex-painted meshes from tapered sections, creased plates and bevelled rings. Each rigid part shares one material with per-vertex controls for metallic highlights and emitted light. [Troops](src/render/troops.ts), [jungle creatures](src/render/wildlife.ts), [epic monsters](src/render/epics.ts) and [buildings](src/render/structures.ts) are reusable templates. Keep the feet at ground level and face mobile units toward +Z. [Motion](src/render/motion.ts) animates named parts around their local pivots.
 
-The [landscape](src/render/landscape.ts) combines a painted ground atlas, animated water, [instanced vegetation](src/render/forest.ts) and [landmarks](src/render/landmarks.ts). Only team decorations rotate with the local player's side. Camp locations, visibility and movement use the same world coordinates for both teams.
+The [landscape](src/render/landscape.ts) paints a sunlit Pridefall Kingdom interpretation of Summoner's Rift: subtle cool pine-glade and warm golden-oak quadrant washes, an S-curving animated turquoise river with a sunken flagstone Mid ford, expanded royal stone base courtyards enclosed by sculpted ramparts and glowing team-passable Base Gates, C-shaped volcanic Dragon and amethyst Baron pit cliffs, recessed sandstone-and-slate Top/Bot lane alcoves framed by curved alpine corner ridges, 28 swaying 3D stealth brush patches, granite pit crags, [instanced woodland](src/render/forest.ts), and outer countryside [landmarks](src/render/landmarks.ts). Only team decorations (bases, ramparts, gates, and banners) rotate with the local player's side. Camp locations, visibility and movement use the same world coordinates for both teams.
 
-[Tree placement](src/render/woodland.ts) uses a fixed seed so both teams see the same forest. The grove boundaries in [the map](src/game/map.ts) control pathfinding. Firs, rowans and oaks grow inside those groves or beyond the playable edge. Treetop clearance accounts for the camera angle. Wind uses the same clock and branch weights for foliage and shadows.
+[Tree placement](src/render/woodland.ts) uses a fixed seed so both teams see the same forest. The Summoner's Rift wall boundaries in [the map](src/game/map.ts) control pathfinding, dashes, and Ornn terrain collisions. Firs, rowans and oaks crown every forested cliff wall and outer border, with treetop clearance accounting for the camera angle. Wind uses the same clock and branch weights for foliage, swaying tall-grass brush, and shadows.
 
 ## Spell effects
 
@@ -78,3 +78,16 @@ Row 1: Health Potion, Doran's Ring, Ruby Crystal, Sapphire Crystal.
 Row 2: B.F. Sword, Pickaxe, Cloak of Agility, Amplifying Tome.
 Row 3: Chain Vest, Null-Magic Mantle, Zhonya's Hourglass, Rabadon's Deathcap.
 Row 4: Black Cleaver, Spirit Visage, Sorcerer's Shoes, Mercury's Treads.
+
+## [public/abilities-more.jpg](public/abilities-more.jpg)
+
+A 4×3 dark painterly fantasy skill sprite atlas generated with the image-generator tool for Connie, Leif, and Yan:
+- Row 1 (Connie / Tristana): Rapid Fire (rapid glowing slingshot stones), Rocket Jump (emerald-gold explosive leap), Explosive Charge (lit cartoon gunpowder bomb), Buster Shot (blazing boulder cannonball blast).
+- Row 2 (Leif / Ornn): Volcanic Rupture (glowing magma fissure and volcanic pillar), Bellows Breath (forged flame torrent), Searing Charge (molten horned charge impact), Call of the Forge God (blazing elemental magma ram).
+- Row 3 (Yan / Zilean): Time Bomb (glowing violet arcane hourglass bomb), Rewind (spinning golden-violet clockwork gears), Time Warp (accelerating violet-teal time vortex), Chronoshift (radiant golden hourglass halo).
+
+## [public/abilities-storm.jpg](public/abilities-storm.jpg)
+
+A 4×2 dark painterly fantasy skill sprite atlas generated with the image-generator tool for Hogan and Bolton:
+- Row 1 (Hogan / Olaf): Undertow (spinning frost-rimmed throwing axe), Tough It Out (crossed battle axes with crimson shield aura), Reckless Swing (twin axes cleaving down with golden-white lightning), Ragnarok (blazing red-gold berserker battle helmet aura).
+- Row 2 (Bolton / Xerath): Arcanopulse (piercing cyan-blue lightning beam), Eye of Destruction (vertical storm bolt shattering a magic circle), Shocking Orb (crackling sapphire lightning sphere), Rite of the Arcane (barrage of cyan arcane lightning meteors).

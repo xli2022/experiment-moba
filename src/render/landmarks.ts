@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { campDefs, type CampDef } from '../game/jungle';
-import { bases, fountains } from '../game/map';
+import { baseGates, bases, fountains, walls, type BaseGate, type Wall } from '../game/map';
 import { aura } from './aura';
 import { countryside } from './village';
 import { standards } from './woodland';
@@ -177,6 +177,128 @@ function palace(team: number) {
   return b.mesh();
 }
 
+// Fortified Summoner's Rift base curtain wall with Pridefall crenellations and gate bastions.
+function rampartWall(w: Wall, team: number) {
+  const root = new T.Group(),
+    b = new Sculpt();
+  const { velvet, gem, spark } = liveries[team];
+  const r = w.r / 100;
+  for (let i = 1; i < w.pts.length; i++) {
+    const ax = w.pts[i - 1].x / 100,
+      az = w.pts[i - 1].z / 100;
+    const bx = w.pts[i].x / 100,
+      bz = w.pts[i].z / 100;
+    const len = Math.hypot(bx - ax, bz - az);
+    const steps = Math.max(2, Math.round(len / 1.15));
+    const ux = (bx - ax) / (len || 1),
+      uz = (bz - az) / (len || 1);
+    const nx = -uz,
+      nz = ux;
+    for (let k = 0; k <= steps; k++) {
+      const t = k / steps;
+      const x = ax + (bx - ax) * t,
+        z = az + (bz - az) * t;
+      const endCap = k === 0 || k === steps;
+      const h = endCap ? 2.55 : 1.98;
+      const rad = endCap ? r * 0.96 : r * 0.84;
+      b.column(
+        k % 2 ? slate : rock,
+        x,
+        z,
+        [
+          [0, rad * 1.06],
+          [0.32, rad * 0.98],
+          [h - 0.14, rad * 0.84],
+          [h, rad * 0.88],
+        ],
+        8,
+      );
+      b.column(
+        brass,
+        x,
+        z,
+        [
+          [h - 0.16, rad * 0.89],
+          [h - 0.04, rad * 0.91],
+        ],
+        8,
+      );
+      b.column(
+        pale,
+        x,
+        z,
+        [
+          [h - 0.02, rad * 0.9],
+          [h + 0.12, rad * 0.78],
+        ],
+        8,
+      );
+      if (endCap) {
+        b.column(
+          velvet,
+          x,
+          z,
+          [
+            [h + 0.1, rad * 0.56],
+            [h + 0.55, rad * 0.42],
+          ],
+          8,
+        );
+        b.facet(light(spark, 0.85), [x, h + 0.42, z], [x, h + 1.28, z], 0.28, 1, 0.45, 6);
+        const glow = aura(gem, 2.2, 0.55);
+        glow.position.set(x, h + 0.82, z);
+        root.add(glow);
+      } else {
+        // Crenellated stone merlons along outer parapet faces
+        for (const s of [-1, 1]) {
+          const mx = x + nx * s * rad * 0.56,
+            mz = z + nz * s * rad * 0.56;
+          b.column(
+            pale,
+            mx,
+            mz,
+            [
+              [h + 0.06, 0.34],
+              [h + 0.44, 0.28],
+            ],
+            4,
+          );
+        }
+      }
+    }
+  }
+  root.add(b.mesh());
+  return root;
+}
+
+// Shimmering defending-team Base Gate (allies pass freely; enemies blocked).
+function baseGateArch(g: BaseGate, team: number) {
+  const root = new T.Group(),
+    b = new Sculpt();
+  const { gem, spark } = liveries[team];
+  const ax = g.a.x / 100,
+    az = g.a.z / 100;
+  const bx = g.b.x / 100,
+    bz = g.b.z / 100;
+  const mx = (ax + bx) * 0.5,
+    mz = (az + bz) * 0.5;
+  const len = Math.hypot(bx - ax, bz - az);
+  // Subtle inlaid runic threshold + glowing crystal energy bars floating overhead
+  b.rod(light(gem, 0.55), [ax, 0.05, az], [bx, 0.05, bz], 0.16, 0.16, 4);
+  b.rod(light(spark, 0.9), [ax, 1.85, az], [bx, 1.85, bz], 0.11, 0.11, 6);
+  const bars = Math.max(3, Math.round(len / 0.85));
+  for (let i = 1; i < bars; i++) {
+    const t = i / bars;
+    const x = ax + (bx - ax) * t,
+      z = az + (bz - az) * t;
+    b.facet(light(gem, 0.65), [x, 0.12, z], [x, 1.82, z], 0.085, 0.6, 0.5, 4);
+  }
+  const glow = aura(gem, 2.8, 0.42);
+  glow.position.set(mx, 1.15, mz);
+  root.add(glow, b.mesh());
+  return root;
+}
+
 function lamp() {
   const b = new Sculpt();
   b.column(
@@ -238,70 +360,18 @@ function lamp() {
   return lantern;
 }
 
-function bridge() {
+// Shallow sunken Mid River Ford at (0, 0): inlaid compass flagstones flush in the stream
+// with four warm riverside bollards so Mid Lane flows naturally across the river like Summoner's Rift.
+function riverFord() {
   const root = new T.Group(),
     b = new Sculpt();
   const lantern = lamp();
   for (const s of [-1, 1]) {
-    const z = s * 4.436;
     for (const side of [-1, 1]) {
       const m = lantern.clone();
-      m.position.set(side * 5.472, 0, z);
+      m.position.set(side * 5.2, 0, s * 4.5);
+      m.scale.setScalar(0.76);
       root.add(m);
-      // Broken parapets leave the crossing open to the river.
-      for (let j = 0; j < 3; j++) {
-        const x = side * (4.51 - j * 0.8),
-          h = 0.72 - j * 0.212;
-        b.column(
-          slate,
-          x,
-          z,
-          [
-            [0, 0.616],
-            [h - 0.08, 0.536],
-            [h, 0.497],
-          ],
-          4,
-          0.675,
-          Math.PI / 4,
-        );
-        b.column(
-          brass,
-          x,
-          z,
-          [
-            [h - 0.125, 0.567],
-            [h - 0.033, 0.611],
-          ],
-          4,
-          0.68,
-          Math.PI / 4,
-        );
-        b.column(
-          pale,
-          x,
-          z,
-          [
-            [h - 0.031, 0.617],
-            [h + 0.067, 0.541],
-          ],
-          4,
-          0.698,
-          Math.PI / 4,
-        );
-      }
-    }
-    for (let i = -6; i <= 6; i++) {
-      const x = i * 0.81;
-      b.facet(
-        gilt,
-        [x - 0.35, 0.024, z * 0.951],
-        [x + 0.35, 0.024, z * 0.951],
-        0.125,
-        0.26,
-        0.5,
-        4,
-      );
     }
   }
   b.arc('#384b57', 2.136, 2.495, 0, 0.019, 0, tau, 56);
@@ -331,6 +401,105 @@ function bridge() {
   );
   root.add(b.mesh());
   root.rotation.y = Math.PI / 4;
+  return root;
+}
+
+// Sculpted Top & Bottom Summoner's Rift Lane Alcove stone ruin parapet wall & brass floor sigil.
+function alcoveWall(w: Wall) {
+  const root = new T.Group(),
+    b = new Sculpt();
+  const lantern = lamp();
+  const r = w.r / 100;
+  // Continuous smooth stone curve along the 3-point crescent with carved limestone coping & brass trim
+  const p0 = { x: w.pts[0].x / 100, z: w.pts[0].z / 100 };
+  const p1 = { x: w.pts[1].x / 100, z: w.pts[1].z / 100 };
+  const p2 = { x: w.pts[2].x / 100, z: w.pts[2].z / 100 };
+  const steps = 10;
+  for (let k = 0; k <= steps; k++) {
+    const t = k / steps,
+      u = 1 - t;
+    const x = u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x;
+    const z = u * u * p0.z + 2 * u * t * p1.z + t * t * p2.z;
+    const isEnd = k === 0 || k === steps;
+    const isCenter = k === steps / 2;
+    const h = isCenter ? 2.12 : isEnd ? 1.56 : 1.62 + Math.sin(t * Math.PI) * 0.28;
+    const rad = isCenter ? r * 0.96 : isEnd ? r * 0.9 : r * 0.78;
+    // Lower weathered plinth + tapered dressed masonry shaft
+    b.column(
+      k % 2 ? slate : rock,
+      x,
+      z,
+      [
+        [0, rad * 1.06],
+        [0.34, rad * 0.96],
+        [h - 0.18, rad * 0.74],
+        [h - 0.04, rad * 0.78],
+      ],
+      8,
+    );
+    // Subtle inlaid brass band & pale dressed limestone parapet coping (matching Pridefall stonework)
+    b.column(
+      brass,
+      x,
+      z,
+      [
+        [h - 0.22, rad * 0.79],
+        [h - 0.13, rad * 0.8],
+      ],
+      8,
+    );
+    b.column(
+      pale,
+      x,
+      z,
+      [
+        [h - 0.04, rad * 0.82],
+        [h + 0.09, rad * 0.68],
+      ],
+      8,
+    );
+    if (isCenter) {
+      // Carved sanctuary keystone crest atop the crescent midpoint
+      b.column(
+        slate,
+        x,
+        z,
+        [
+          [h + 0.06, rad * 0.52],
+          [h + 0.36, rad * 0.36],
+        ],
+        6,
+      );
+      b.facet(gilt, [x, h + 0.28, z], [x, h + 0.92, z], 0.22, 1, 0.48, 6);
+    }
+  }
+  for (const end of [p0, p2]) {
+    const m = lantern.clone();
+    m.position.set(end.x, 1.52, end.z);
+    m.scale.setScalar(0.6);
+    root.add(m);
+  }
+  // Alcove pocket brass compass medallion centered cleanly behind the crescent wall
+  const sign = w.pts[0].x < 0 ? -1 : 1;
+  const px = sign * 65.3,
+    pz = sign * 65.3;
+  const med = new Sculpt();
+  med.arc(slate, 1.5, 1.88, 0, 0.025, 0, tau, 28);
+  med.arc(brass, 1.45, 1.53, 0, 0.032, 0, tau, 28);
+  compass(med, brass, 8, 0.28, 1.4, 0.15, 0.026);
+  med.column(
+    gilt,
+    0,
+    0,
+    [
+      [0, 0.4],
+      [0.038, 0.32],
+    ],
+    8,
+  );
+  const medMesh = med.mesh();
+  medMesh.position.set(px, 0, pz);
+  root.add(b.mesh(), medMesh);
   return root;
 }
 
@@ -454,23 +623,23 @@ function campEdge({ buff, type, id }: CampDef) {
   return b.mesh();
 }
 
-function pit(color: string) {
+// Authentic Summoner's Rift C-shaped Dragon / Baron Pit cliff & rune floor:
+// solid rocky horseshoe curving around the back 225° wall while opening wide into the river!
+function pit(color: string, isBaron: boolean) {
   const b = new Sculpt(),
     mark = light(color, 0.52);
-  const radius = 4.9,
+  const radius = 5.1,
     blocks = 28;
+  // Floor ring & carved rune compass
   for (let i = 0; i < blocks; i++) {
     const a = (tau * i) / blocks;
     const t = tau / blocks;
-    const h = 0.123;
-    b.arc(i % 3 ? rock : slate, radius - 0.34, radius + 0.14, 0, h, a + 0.016, t - 0.032, 3);
-    if (i % 3 !== 1) b.arc(mark, radius - 0.186, radius - 0.092, h, 0.017, a + 0.051, t - 0.102, 3);
     b.arc(
       i % 2 ? '#544852' : '#4d404d',
-      radius - 1.37,
-      radius - 0.44,
+      radius - 1.55,
+      radius - 0.52,
       0,
-      0.038,
+      0.036,
       a + 0.006,
       t - 0.012,
       3,
@@ -478,8 +647,8 @@ function pit(color: string) {
     if (i % 4 === 0) {
       b.facet(
         mark,
-        polar(a, radius - 1.654, 0.031),
-        polar(a, radius - 0.476, 0.031),
+        polar(a, radius - 1.85, 0.031),
+        polar(a, radius - 0.58, 0.031),
         0.138,
         0.33,
         0.6,
@@ -487,55 +656,45 @@ function pit(color: string) {
       );
     }
   }
-  b.arc(mark, 2.813, 2.879, 0, 0.03, 0, tau, 48);
-  compass(b, mark, 7, 0.429, 2.749, 0.176, 0.031);
-  for (const s of [-1, 1]) {
-    for (let j = 0; j < 4; j++) {
-      const a = Math.PI + s * (0.42 + 0.241 * j),
-        h = [0.77, 1.58, 1.204, 0.52][j];
-      const [x, , z] = polar(a, radius + 0.086, 0);
-      b.column(
-        rock,
-        x,
-        z,
-        [
-          [0, 0.693, 0.38],
-          [h * 0.866, 0.553],
-          [h, 0.459],
-        ],
-        6,
-      );
+  b.arc(mark, 2.72, 2.8, 0, 0.03, 0, tau, 48);
+  compass(b, mark, 7, 0.42, 2.66, 0.176, 0.031);
+
+  // Solid C-shaped cliff wall matching map.ts pit arc:
+  // Dragon (+2460,+2980) back wall spans world angle [0.08π .. 1.42π] (opens NE at -0.25π);
+  // Baron (-2460,-2980) is rotated 180° (opens SW at +0.75π).
+  // Note: polar(a, r) uses x=sin(a), z=cos(a), so world (cos θ, sin θ) = polar(π/2 - θ, r).
+  const offset = isBaron ? Math.PI : 0;
+  const cliffSteps = 12;
+  for (let i = 0; i <= cliffSteps; i++) {
+    const f = i / cliffSteps;
+    const theta = offset + Math.PI * (0.1 + f * 1.3);
+    const x = Math.cos(theta) * 5.65,
+      z = Math.sin(theta) * 5.65;
+    const centerBoost = Math.sin(f * Math.PI);
+    const h = 1.65 + centerBoost * 1.15;
+    // Glowing carved monolith rune obelisks rising cleanly above the pit crag ridge
+    if (i % 2 === 0) {
+      const sp = 1.15 + centerBoost * 1.45;
       b.column(
         slate,
         x,
         z,
         [
-          [h * 0.68, 0.589],
-          [h * 0.743, 0.604],
-          [h * 0.79, 0.561],
-        ],
-        6,
-      );
-      b.column(
-        mark,
-        x,
-        z,
-        [
-          [h * 0.894, 0.548],
-          [h * 0.916, 0.548],
+          [0, 0.72],
+          [h * 0.72, 0.54],
+          [h, 0.36],
         ],
         6,
       );
       b.facet(
         mark,
-        polar(a, radius - 0.468, h * 0.218),
-        polar(a, radius - 0.448, h * 1.118),
-        0.116,
+        [x * 0.94, h * 0.58, z * 0.94],
+        [x * 1.0, h + sp, z * 1.0],
+        0.3,
+        1,
+        0.58,
+        5,
       );
-      if (j === 1) {
-        b.facet(mark, [x, h - 0.423, z], polar(a, radius + 0.26, h + 0.994), 0.287);
-        b.arc(rock, radius - 0.713, radius - 0.365, 0, 0.334, a - 0.164, 0.328, 4);
-      }
     }
   }
   return b.mesh();
@@ -544,12 +703,14 @@ function pit(color: string) {
 export function landmarks() {
   const land = new T.Group(),
     factions = new T.Group();
-  const crossing = bridge();
-  for (const z of [-58.6, 0, 58.6]) {
-    const q = crossing.clone();
-    q.position.set(z, 0, z);
-    land.add(q);
+  const ford = riverFord();
+  ford.position.set(0, 0, 0);
+  land.add(ford);
+
+  for (const w of walls) {
+    if (w.kind === 'alcove') land.add(alcoveWall(w));
   }
+
   for (const team of [0, 1]) {
     const court = palace(team),
       pool = fountain(team),
@@ -560,6 +721,12 @@ export function landmarks() {
     pool.position.set(spring.x / 100, 0, spring.z / 100);
     court.rotation.y = pool.rotation.y = team * Math.PI;
     factions.add(pool, court);
+    for (const w of walls) {
+      if (w.kind === 'rampart' && w.team === team) factions.add(rampartWall(w, team));
+    }
+    for (const g of baseGates) {
+      if (g.team === team) factions.add(baseGateArch(g, team));
+    }
     for (const { x, z, scale } of standards[team]) {
       const copy = flag.clone();
       copy.position.set(x, 0, z);
@@ -569,7 +736,9 @@ export function landmarks() {
   }
   for (const c of campDefs) {
     if (c.type === 'scuttle') continue;
-    const camp = c.epic ? pit(c.type === 'baron' ? '#bc62ff' : '#ff893c') : campEdge(c);
+    const camp = c.epic
+      ? pit(c.type === 'baron' ? '#bc62ff' : '#ff893c', c.type === 'baron')
+      : campEdge(c);
     camp.position.set(c.x / 100, 0, c.z / 100);
     land.add(camp);
   }

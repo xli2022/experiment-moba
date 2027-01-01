@@ -11,7 +11,7 @@ import {
   SCUTTLE_SPAWN_TICK,
 } from '../src/game/jungle';
 import { ITEM } from '../src/game/items';
-import { groves, lanes, near } from '../src/game/map';
+import { inWall, lanes, near } from '../src/game/map';
 
 function step(g: Game, ...commands: Command[]) {
   g.step({ tick: g.tick, orders: commands.map((command) => ({ slot: 0, command })), leavers: [] });
@@ -42,11 +42,9 @@ it('places all 16 Summoner Rift neutral camps cleanly clear of groves and lanes 
     expect([redCamps[i].x, redCamps[i].z]).toEqual([-blueCamps[i].x, -blueCamps[i].z]);
   }
 
-  // Every camp sits in a wide open clearing away from forest groves and lanes
+  // Every camp sits in an open clearing away from walls and lanes
   for (const c of campDefs) {
-    for (const g of groves) {
-      expect(Math.hypot(c.x - g.x, c.z - g.z) - g.r).toBeGreaterThanOrEqual(400);
-    }
+    expect(inWall(c, 320)).toBe(false);
     for (const lane of lanes) {
       for (let i = 1; i < lane.length; i++) {
         const a = lane[i - 1],
@@ -100,10 +98,10 @@ it('spawns camps on exact LoL timers (1:30, 1:42, 3:30, 5:00, 14:00 Herald -> 20
   const dragonCamp = g.camps.find((c) => c.type === 'dragon')!;
   expect(dragonCamp.aliveIds).toHaveLength(1);
 
-  // Patience & soft leash reset when pulled outside leash radius!
+  // Patience & soft leash reset when pulled south out of Blue Buff pocket past leash radius!
   const blue = g.get(blueCamp.aliveIds[0])!;
   blue.hp = Math.round(blue.max * 0.5);
-  Object.assign(p, { x: blue.homeX + blue.leash + 180, z: blue.homeZ });
+  Object.assign(p, { x: blue.homeX, z: blue.homeZ + blue.leash + 180 });
   blue.aggro = p.id;
   blue.angryUntil = g.tick + 20 * HZ;
   blue.damageLog[p.id] = g.tick;

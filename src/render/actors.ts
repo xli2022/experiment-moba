@@ -16,7 +16,7 @@ export function prepareHeroMesh(mesh: T.Mesh) {
   if (m.map) m.map.anisotropy = 4;
 }
 
-const mobileTextureSize = 512;
+const mobileTextureSize = 384;
 
 // Older browsers may use HTML images or ignore ImageBitmap's resize options.
 // Keep a reloadable source for WebGL context restoration.
@@ -158,11 +158,14 @@ export class Actor {
     const v = this.light.value;
     if (u.stasis) v.set(2.1, 1.14, 0.16, 0.52);
     else if (u.invis) v.set(0.44, 0.12, 0.92, 0.41);
+    else if (u.unstoppable) v.set(0.95, 0.36, 0.08, 1);
+    else if (u.chronoUntil > now) v.set(0.88, 0.72, 0.18, 1);
+    else if (u.brittle) v.set(0.85, 0.42, 0.1, 0.96);
     else if (u.recall) v.set(0.06, 0.61, 0.85, 1);
     else if (u.frost || u.root) v.set(0.05, 0.33, 0.68, 0.94);
     else if (u.qEmpower) v.set(0.68, 0.36, 0.09, 1);
     else if (u.passiveReady) v.set(0.83, 0.13, 0.05, 1);
-    else if (u.qActive) v.set(0.1, 0.56, 0.84, 1);
+    else if (u.qActive || u.qChargeAt >= 0) v.set(0.1, 0.56, 0.84, 1);
     else v.set(0, 0, 0, 1);
     if (reducedMotion) return;
     const flash = Math.max(0, 1 - (now - u.lastHit) / 3.5) ** 2;

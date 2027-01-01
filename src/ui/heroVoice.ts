@@ -3,9 +3,9 @@ import { voiceRegions } from './voiceBank';
 
 export type VoiceCue = 'select' | 'move' | 'cast' | 'kill' | 'death';
 type Clip = readonly [start: number, length: number];
-const { fee, lancelot, azura, masamune, efrigid } = voiceRegions;
+const { fee, lancelot, azura, masamune, efrigid, connie, leif, yan, hogan, bolton } = voiceRegions;
 
-export const lines = {
+export const lines: Record<HeroId, Record<VoiceCue, Clip[]>> = {
   fee: {
     select: [fee.ImReady03, fee.ILoveAChallenge07, fee.AllSet01],
     move: [fee.AllSet01, fee.AnytimeNow02],
@@ -41,11 +41,46 @@ export const lines = {
     kill: [efrigid.ColdAsIce, efrigid.IScreamYouScream],
     death: [efrigid.Death1, efrigid.Death2, efrigid.Death3],
   },
-} satisfies Record<HeroId, Record<VoiceCue, Clip[]>>;
+  connie: {
+    select: [connie.TheForestIsMyFriend03, connie.FearTheGlade01, connie.Fine02],
+    move: [connie.IfYouSaySo02, connie.IfIMust02, connie.Fine02],
+    cast: [connie.FearTheGlade01, connie.TheForestIsMyFriend03],
+    kill: [connie.Sigh02, connie.FearTheGlade01],
+    death: [connie.Death02, connie.Death03, connie.Death04],
+  },
+  leif: {
+    select: [leif.ItsLayf, leif.RedbeardsAreAlwaysReady, leif.MyHammerIsYours],
+    move: [leif.HowCanIHelp, leif.NeedSomethingForged, leif.ShortNoImstocky],
+    cast: [leif.ItsRedHot, leif.IllNeedaBiggerHammer, leif.MyHammerIsYours],
+    kill: [leif.RedbeardsAreAlwaysReady, leif.ItsRedHot],
+    death: [leif.ToVahallaIReturn, leif.DeathGrunt],
+  },
+  yan: {
+    select: [yan.TimeIsMagicNotMoney, yan.AWomanNeverTellsHerSecrets, yan.KnowledgeNeverHurts],
+    move: [yan.ThisWillBeGoodResearch, yan.SpinTheClocksForward, yan.KnowledgeNeverHurts],
+    cast: [yan.IllRewindTime, yan.SpinTheClocksForward, yan.ThatsAParadox],
+    kill: [yan.YouDontHaveTime, yan.ThatsAParadox],
+    death: [yan.IThoughtIHadMoreTime, yan.IveGotToGoBack],
+  },
+  hogan: {
+    select: [hogan.WereReady03, hogan.WereATeam01, hogan.WereReady05],
+    move: [hogan.HereWeGo04, hogan.OnOurWay06, hogan.LetsDoIt03],
+    cast: [hogan.PigsAway05, hogan.GetmBuddy04, hogan.GoLong01],
+    kill: [hogan.ThisIsFun01, hogan.WereATeam01],
+    death: [hogan.Death02, hogan.Death05, hogan.Death07],
+  },
+  bolton: {
+    select: [bolton.AStormisComing01, bolton.MagicIsSuperior01, bolton.CallTheStorm01],
+    move: [bolton.LighteningFast01, bolton.SuperiorMove01],
+    cast: [bolton.CallTheStorm01, bolton.AStormisComing01, bolton.Shocking01],
+    kill: [bolton.Shocking01, bolton.MagicIsSuperior01],
+    death: [bolton.SoundOfDeath01, bolton.SoundOfDeath02, bolton.SoundOfDeath03],
+  },
+};
 
 // Cycle through the takes for each event, starting with the hero's introduction.
 const positions = new Map<Clip[], number>();
-export function nextLine(hero: HeroId, cue: VoiceCue) {
+export function nextLine(hero: HeroId, cue: VoiceCue): Clip {
   const choices = lines[hero][cue];
   const index = positions.get(choices) ?? 0;
   positions.set(choices, (index + 1) % choices.length);

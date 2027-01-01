@@ -367,13 +367,13 @@ export interface CampDef {
 }
 
 // 16 Summoner's Rift neutral camps (6 Blue jungle + 6 exact 180-deg mirrored Red jungle + 2 Scuttles + Dragon Pit + Baron Pit).
-// Every coordinate sits in an open clearing with >= 470u grove clearance and >= 810u lane clearance.
+// Matches exact Riot Summoner's Rift coordinates (0..14800 shifted by -7400, Y-flipped to +z = south).
 const blueJungle: Omit<CampDef, 'id'>[] = [
   {
     type: 'blue',
     side: 0,
-    x: -3150,
-    z: 750,
+    x: -3530,
+    z: -500,
     leash: 650,
     firstSpawn: CAMP_SPAWN_TICK,
     respawn: BUFF_RESPAWN,
@@ -384,8 +384,8 @@ const blueJungle: Omit<CampDef, 'id'>[] = [
   {
     type: 'gromp',
     side: 0,
-    x: -5200,
-    z: 100,
+    x: -5060,
+    z: -1020,
     leash: 620,
     firstSpawn: GROMP_SPAWN_TICK,
     respawn: CAMP_RESPAWN,
@@ -396,8 +396,8 @@ const blueJungle: Omit<CampDef, 'id'>[] = [
   {
     type: 'wolves',
     side: 0,
-    x: -3250,
-    z: 2100,
+    x: -3620,
+    z: 960,
     leash: 650,
     firstSpawn: CAMP_SPAWN_TICK,
     respawn: CAMP_RESPAWN,
@@ -412,8 +412,8 @@ const blueJungle: Omit<CampDef, 'id'>[] = [
   {
     type: 'raptors',
     side: 0,
-    x: -450,
-    z: 2150,
+    x: -400,
+    z: 2000,
     leash: 650,
     firstSpawn: CAMP_SPAWN_TICK,
     respawn: CAMP_RESPAWN,
@@ -431,8 +431,8 @@ const blueJungle: Omit<CampDef, 'id'>[] = [
   {
     type: 'red',
     side: 0,
-    x: -150,
-    z: 4150,
+    x: 360,
+    z: 3380,
     leash: 650,
     firstSpawn: CAMP_SPAWN_TICK,
     respawn: BUFF_RESPAWN,
@@ -443,8 +443,8 @@ const blueJungle: Omit<CampDef, 'id'>[] = [
   {
     type: 'krugs',
     side: 0,
-    x: 550,
-    z: 5350,
+    x: 960,
+    z: 4660,
     leash: 650,
     firstSpawn: CAMP_SPAWN_TICK,
     respawn: CAMP_RESPAWN,
@@ -469,8 +469,8 @@ const riverCamps: Omit<CampDef, 'id'>[] = [
   {
     type: 'scuttle',
     side: 2,
-    x: -2650,
-    z: -2650,
+    x: -3150,
+    z: -2250,
     leash: 1100,
     firstSpawn: SCUTTLE_SPAWN_TICK,
     respawn: SCUTTLE_RESPAWN,
@@ -481,8 +481,8 @@ const riverCamps: Omit<CampDef, 'id'>[] = [
   {
     type: 'scuttle',
     side: 2,
-    x: 2650,
-    z: 2650,
+    x: 3150,
+    z: 2250,
     leash: 1100,
     firstSpawn: SCUTTLE_SPAWN_TICK,
     respawn: SCUTTLE_RESPAWN,
@@ -493,8 +493,8 @@ const riverCamps: Omit<CampDef, 'id'>[] = [
   {
     type: 'dragon',
     side: 2,
-    x: 2700,
-    z: 1800,
+    x: 2460,
+    z: 2980,
     leash: 800,
     firstSpawn: DRAGON_SPAWN_TICK,
     respawn: DRAGON_RESPAWN,
@@ -505,8 +505,8 @@ const riverCamps: Omit<CampDef, 'id'>[] = [
   {
     type: 'baron',
     side: 2,
-    x: -2700,
-    z: -1800,
+    x: -2460,
+    z: -2980,
     leash: 820,
     firstSpawn: HERALD_SPAWN_TICK,
     respawn: BARON_RESPAWN,
@@ -521,8 +521,8 @@ export const campDefs: CampDef[] = [...blueJungle, ...redJungle, ...riverCamps].
   id,
 }));
 
-export const DRAGON_PIT = pt(2700, 1800);
-export const BARON_PIT = pt(-2700, -1800);
+export const DRAGON_PIT = pt(2460, 2980);
+export const BARON_PIT = pt(-2460, -2980);
 
 export interface CampState {
   id: number;

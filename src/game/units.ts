@@ -7,6 +7,10 @@ import { fountains, near, pt, type Point } from './map';
 // Exact League of Legends Summoner's Rift timings & constants
 export const RECALL = 8 * HZ; // 8.0s Recall channel
 export const MASAMUNE_R2_RANGE = 750;
+export const BOLTON_Q_MIN_RANGE = 735;
+export const BOLTON_Q_MAX_RANGE = 1450;
+export const BOLTON_Q_CHARGE_TICKS = Math.round(1.5 * HZ); // 1.5s full charge
+export const BOLTON_Q_HOLD_TICKS = 3 * HZ; // 3.0s max hold before refund cancel
 export const FIRST_WAVE_TICK = 30 * HZ; // 0:30 first wave spawn (modern LoL Summoner's Rift)
 export const WAVE_EARLY = 30 * HZ; // 30s wave interval (0:30 - 14:00)
 export const WAVE_MID = 25 * HZ; // 25s wave interval (14:00 - 30:00)
@@ -160,6 +164,7 @@ export interface Cast {
   castMs: number;
   echo?: boolean;
   recast?: boolean;
+  range?: number;
 }
 
 const noStats = bonuses([]);
@@ -196,10 +201,19 @@ export class Unit {
   stasis = 0;
   grievous = 0;
   frost = 0; // Ashe Frost Shot mark ticks
-  armorShred = 0; // Garen E 25% shred ticks
+  armorShred = 0; // Garen E 25% / Olaf Q 20% shred ticks
+  armorShredPct = 0;
   cleaverStacks = 0;
   cleaverUntil = 0;
   mrShred = 0; // Malignance -10 MR ticks
+  brittle = 0; // Ornn Brittle debuff ticks
+  brittleFrom = -1;
+  unstoppable = 0; // CC immunity ticks (Ornn W, Olaf R)
+  chronoUntil = 0; // Zilean R Chronoshift buff expiry tick
+  chronoFrom = -1;
+  chronoRank = 0;
+  chronoReviveAt = 0; // Tick when Chronoshift 2.0s stasis revive completes
+  chronoReviveHp = 0;
 
   // Buffs & temporary stats
   msBuff = 0;
@@ -299,6 +313,7 @@ export class Unit {
   passiveReady = 0; // ticks remaining for Swinging Kama
   invis = false;
   revealUntil = 0;
+  brushRevealUntil = 0; // 4.5s LoL combat reveal when attacking from Summoner's Rift brush
   shroudUntil = 0;
   markTarget = -1;
   markUntil = 0;
@@ -306,6 +321,28 @@ export class Unit {
   r2Until = 0;
   // Efrigid (Lissandra): active Glacial Path claw ID
   clawId = -1;
+  // Leif (Ornn): Living Forge out-of-base state, W Bellows Breath march, active R1 magma ram
+  canForge = false;
+  wBreathTicks = 0;
+  wBreathDx = 0;
+  wBreathDz = 0;
+  ramId = -1;
+  ramRedirected = false;
+  // Yan (Zilean): Time in a Bottle stored XP (in tenths) & transfer cooldown
+  bottleXp = 0;
+  bottleCd = 0;
+  // Hogan (Olaf): Undertow throw tick (for 2.5s pickup refund) & Ragnarok active state
+  qThrowTick = -1000;
+  ragTicks = 0;
+  ragRank = 0;
+  // Bolton (Xerath): Mana Surge passive CD, Q Arcanopulse charge start tick, R Rite of the Arcane stance
+  manaSurgeCd = 0;
+  qChargeAt = -1;
+  rBarrageShots = 0;
+  rBarrageUntil = 0;
+  rBarrageNext = 0;
+  rBarrageHits = 0;
+  rBarrageFired = 0;
 
   // Item passives state
   krakenHits = 0;
@@ -373,6 +410,16 @@ export class Unit {
   aiPathTick = 0;
   aiHawkTick = 0;
   aiHysteresis = -1000;
+  aiStance = 2; // 0=retreat, 1=defensive, 2=trade, 3=allin
+  aiStanceTick = -1000;
+  aiFocusId = -1;
+  aiFocusUntil = -1000;
+  aiCommitKind = 0; // 0=none, 1=dodge, 2=space, 3=turretBack, 4=strafe
+  aiCommitX = 0;
+  aiCommitZ = 0;
+  aiCommitUntil = -1000;
+  aiStrafeDir = 1;
+  aiStrafeUntil = -1000;
   damageLog: number[] = Array(10).fill(-1000);
   aidLog: number[] = Array(10).fill(-1000);
 
@@ -456,10 +503,32 @@ export class Unit {
   get effectiveRange() {
     if (this.kind !== 'hero') return this.range;
     let r = this.range;
+    if (this.hero === 'connie') r += 7 * (this.level - 1);
     if (this.hero === 'lancelot' && this.qEmpower > 0) r += 50;
     if (this.hero === 'masamune' && this.passiveReady > 0) r += 125;
     if (this.hero === 'azura' && this.notes > 0 && this.notesUntil > 0) r += this.notes * 25;
     return r;
+  }
+  get berserkerRatio() {
+    if (this.kind !== 'hero' || this.hero !== 'hogan') return 0;
+    return Math.min(1, Math.max(0, (this.max - this.hp) / Math.max(1, this.max * 0.7)));
+  }
+  get lifesteal() {
+    const base = this.stats.lifesteal;
+    if (this.kind !== 'hero' || this.hero !== 'hogan') return base;
+    const maxLs = 8 + ((this.level - 1) * 17) / 17;
+    return base + maxLs * this.berserkerRatio;
+  }
+  get bonusArmor() {
+    return Math.max(0, this.armor - Math.round(this.baseArmor));
+  }
+  get bonusMr() {
+    return Math.max(0, this.ward - Math.round(this.baseMr));
+  }
+  boltonQRange(tick: number) {
+    if (this.qChargeAt < 0) return BOLTON_Q_MAX_RANGE;
+    const frac = Math.min(1, Math.max(0, (tick - this.qChargeAt) / BOLTON_Q_CHARGE_TICKS));
+    return Math.round(BOLTON_Q_MIN_RANGE + (BOLTON_Q_MAX_RANGE - BOLTON_Q_MIN_RANGE) * frac);
   }
   get moveSpeed() {
     if (this.structure) return 0;
@@ -474,7 +543,8 @@ export class Unit {
       if (this.deadmansStacks > 0 && hasPassive(this.items, 'deadmans'))
         flat += Math.round((this.deadmansStacks / 100) * 20);
     }
-    const slowMult = 1 - this.slowPct / 100;
+    const selfSlow = this.hero === 'bolton' && this.qChargeAt >= 0 ? 35 : 0;
+    const slowMult = 1 - Math.max(this.slowPct, selfSlow) / 100;
     const raw = flat * (1 + pct) * slowMult;
     return effectiveMoveSpeed(raw);
   }
@@ -496,7 +566,7 @@ export class Unit {
     );
   }
   get canShop() {
-    return !this.alive || this.inBase;
+    return !this.alive || this.inBase || (this.hero === 'leif' && this.canForge);
   }
   beginRecall() {
     this.stop();
@@ -561,23 +631,47 @@ export class Unit {
     if (this.hero === 'efrigid' && i === 2 && this.clawId >= 0) return true;
     if (this.hero === 'lancelot' && i === 2 && this.eSpinTicks > 0 && this.eSpinTicks <= 2 * HZ)
       return true;
+    if (this.hero === 'leif' && i === 3 && this.ramId >= 0 && !this.ramRedirected) return true;
+    if (this.hero === 'bolton' && i === 0 && this.qChargeAt >= 0) return true;
+    if (
+      this.hero === 'bolton' &&
+      i === 3 &&
+      this.rBarrageShots > 0 &&
+      this.rBarrageUntil > tick &&
+      tick >= this.rBarrageNext
+    )
+      return true;
     return false;
   }
   aimShape(i: number, tick: number) {
     if (!this.isRecastReady(i, tick)) return heroes[this.hero].skills[i].shape;
-    // The E recasts already have a destination or cancel an active skill.
-    return this.hero === 'masamune' && i === 3 ? 'dash' : 'self';
+    if (this.hero === 'masamune' && i === 3) return 'dash';
+    if (this.hero === 'leif' && i === 3) return 'line';
+    if (this.hero === 'bolton' && i === 0) return 'line';
+    if (this.hero === 'bolton' && i === 3) return 'circle';
+    // The other E recasts already have a destination or cancel an active skill.
+    return 'self';
   }
   canCast(i: number, tick = 0) {
-    if (!this.alive || this.stun > 0 || this.charm > 0 || this.stasis > 0 || this.silence > 0)
+    if (!this.alive || this.stasis > 0) return false;
+    // Olaf Ragnarok (Hogan R) can be activated while crowd-controlled to cleanse all disables!
+    const ccImmuneCast = this.hero === 'hogan' && i === 3;
+    if (!ccImmuneCast && (this.stun > 0 || this.charm > 0 || this.silence > 0)) return false;
+    if (this.wBreathTicks > 0) return false;
+    if (this.rBarrageShots > 0 && this.rBarrageUntil > tick && !(this.hero === 'bolton' && i === 3))
       return false;
+    if (this.qChargeAt >= 0 && !(this.hero === 'bolton' && i === 0)) return false;
     if (this.isRecastReady(i, tick)) return true;
+    if (this.hero === 'bolton' && i === 3 && this.rBarrageShots > 0 && this.rBarrageUntil > tick)
+      return false;
     if (this.ranks[i] === 0 && !this.canLearn(i)) return false;
     const h = heroes[this.hero];
     const s = h.skills[i];
     if (s.maxCharges && this.ranks[i] > 0 && this.eCharges <= 0) return false;
     if (this.cooldowns[i] > 0) return false;
     if (this.hero === 'fee' && i === 0 && this.focusStacks < 4) return false;
+    if (this.hero === 'yan' && i === 1 && this.cooldowns[0] <= 0 && this.cooldowns[2] <= 0)
+      return false;
     if (h.resource !== 'none' && this.mana < this.skillCost(i)) return false;
     return true;
   }
@@ -603,7 +697,13 @@ export class Unit {
     const h = heroes[this.hero];
     const stats = (this.stats = bonuses(this.items, this.supportTier));
 
-    const maxHp = Math.round(statAtLevel(h.hp, h.hpGrowth, this.level) + stats.hp);
+    // Ornn Living Forge passive: +10% bonus HP, Armor & MR (+4% per Masterwork level 13-17 up to +30%)
+    const forgeMult =
+      this.hero === 'leif' ? 1.1 + Math.max(0, Math.min(5, this.level - 12)) * 0.04 : 1;
+    const masterwork = this.hero === 'leif' && this.level >= 13 && this.items.length > 0 ? 1 : 0;
+
+    const bonusHp = Math.round((stats.hp + masterwork * 300) * forgeMult);
+    const maxHp = Math.round(statAtLevel(h.hp, h.hpGrowth, this.level) + bonusHp);
     if (this.alive) this.hp = Math.max(1, Math.min(maxHp, this.hp + maxHp - this.max));
     this.max = maxHp;
 
@@ -627,7 +727,10 @@ export class Unit {
 
     this.baseAd = Math.round(statAtLevel(h.ad, h.adGrowth, this.level));
     const baronAd = this.baronBuff > 0 ? 28 + Math.min(20, this.level) : 0;
-    this.bonusAd = stats.ad + baronAd;
+    const rawBonusAd = stats.ad + baronAd;
+    const ragFlat = this.hero === 'hogan' && this.ragTicks > 0 ? [10, 20, 30][Math.max(0, this.ragRank - 1)] : 0;
+    const ragPct = this.hero === 'hogan' && this.ragTicks > 0 ? Math.round((this.baseAd + rawBonusAd) * 0.3) : 0;
+    this.bonusAd = rawBonusAd + ragFlat + ragPct;
     const infernalMult = 1 + this.teamInfernal * 0.05 + (this.teamSoul ? 0.08 : 0);
     this.power = Math.round((this.baseAd + this.bonusAd) * infernalMult);
 
@@ -638,8 +741,10 @@ export class Unit {
     this.baseArmor = statAtLevel(h.armor, h.armorGrowth, this.level);
     this.baseMr = statAtLevel(h.mr, h.mrGrowth, this.level);
     const courage = this.hero === 'lancelot' ? Math.min(30, this.courageStacks * 0.25) : 0;
-    let bonusArmor = stats.armor + courage;
-    let bonusMr = stats.mr + courage;
+    const ragResist =
+      this.hero === 'hogan' && this.ranks[3] > 0 ? [10, 20, 30][this.ranks[3] - 1] : 0;
+    let bonusArmor = (stats.armor + courage + ragResist + masterwork * 25) * forgeMult;
+    let bonusMr = (stats.mr + courage + ragResist + masterwork * 25) * forgeMult;
     if (this.hero === 'lancelot' && this.courageStacks >= 120) {
       bonusArmor = bonusArmor * 1.1;
       bonusMr = bonusMr * 1.1;
@@ -661,7 +766,10 @@ export class Unit {
     // totalAS = min(2.5, baseAS + (bonusAS% / 100) * asRatio)
     // cWindup = bWindup + (attackTime * windupPct - bWindup) * windupMod
     const levelAsPct = statAtLevel(0, h.asGrowth, this.level);
-    const buffAsPct = (this.asBuff > 0 ? this.asBuffPct : 0) + (this.ardentUntil > 0 ? 25 : 0);
+    const berserkerAs =
+      this.hero === 'hogan' ? (50 + ((this.level - 1) * 50) / 17) * this.berserkerRatio : 0;
+    const buffAsPct =
+      (this.asBuff > 0 ? this.asBuffPct : 0) + (this.ardentUntil > 0 ? 25 : 0) + berserkerAs;
     this.bonusAsPct = levelAsPct + stats.as + buffAsPct;
     this.as = Math.min(AS_CAP, h.baseAS + (this.bonusAsPct / 100) * h.asRatio);
     this.intervalMs = Math.round(1000 / this.as);

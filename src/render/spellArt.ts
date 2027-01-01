@@ -267,32 +267,50 @@ export function shuriken(f: Radiance, p: Vec, r: number, angle: number, alpha = 
 // Hand-crafted profiles for each type of projectile. Only the arcing note
 // changes height along its path. Its shadow and landing zone stay on the floor.
 export function projectile(f: Radiance, m: Missile, now: number, dt: number, hostile = false) {
+  const kind = m.kind;
   const head = towards(m.head, m.b, Math.round((dt * m.speed) / HZ));
-  const angle = Math.atan2(m.b.z - m.a.z, m.b.x - m.a.x);
+  const homing = kind === 'forgeRamIn' || kind === 'explosiveCharge' || kind === 'busterShot';
+  const liveDir = homing && (m.b.x !== m.head.x || m.b.z !== m.head.z);
+  const angle = Math.atan2(
+    liveDir ? m.b.z - m.head.z : m.b.z - m.a.z,
+    liveDir ? m.b.x - m.head.x : m.b.x - m.a.x,
+  );
   const time = now / HZ,
     traveled = (m.traveled + (dt * m.speed) / HZ) / 100;
   const progress = sat((traveled * 100) / Math.max(m.maxRange, 1));
   const base = world(head);
-  const kind = m.kind;
   const tint =
     kind === 'shuriken'
       ? scarlet
       : kind === 'highNote' || kind === 'encore'
         ? rose
-        : kind === 'beatDrop'
+        : kind === 'beatDrop' || kind === 'timeBomb'
           ? purple
-          : kind === 'hawk'
+          : kind === 'hawk' || kind === 'explosiveCharge' || kind === 'busterShot'
             ? sun
-            : ice;
+            : kind === 'volcanicFissure' || kind === 'forgeRamIn' || kind === 'forgeRamOut'
+              ? 0xff7020
+              : kind === 'undertowAxe'
+                ? mint
+                : ice;
   const height =
     kind === 'hawk'
       ? 2.74
-      : kind === 'highNote'
+      : kind === 'highNote' || kind === 'timeBomb'
         ? 1.05 + Math.sin(Math.PI * progress) * 2.35
-        : 1.14;
+        : kind === 'volcanicFissure'
+          ? 0.25
+          : kind === 'forgeRamIn' || kind === 'forgeRamOut'
+            ? 1.35
+            : 1.14;
   const p = world(head, height);
-  const big = kind === 'encore' || kind === 'crystalArrow';
-  const small = kind === 'volley' || kind === 'iceShardShatter';
+  const big =
+    kind === 'encore' ||
+    kind === 'crystalArrow' ||
+    kind === 'forgeRamIn' ||
+    kind === 'forgeRamOut' ||
+    kind === 'busterShot';
+  const small = kind === 'volley' || kind === 'iceShardShatter' || kind === 'explosiveCharge';
   const len = Math.min(traveled, big ? 6.45 : small ? 3.7 : 3.9);
   const tail = along(p, angle, -len);
   const size = big ? 1.7 : small ? 0.53 : 1;
@@ -301,19 +319,26 @@ export function projectile(f: Radiance, m: Missile, now: number, dt: number, hos
   if (hostile && kind !== 'hawk') {
     // Keep the spell palette, with a warm leading edge on enemy shots.
     const r = Math.max(0.4, m.radius / 100);
-    const point = kind === 'highNote' ? world(m.b) : base;
+    const point = kind === 'highNote' || kind === 'timeBomb' ? world(m.b) : base;
     f.ink.band(point, r + 0.08, 0.11, 0xff532c, 0.96, 0.7, angle - 1.35, 2.7);
     f.ink.band(point, r + 0.12, 0.035, 0xffd68c, 0.89, 0.8, angle - 1.12, 2.24);
   }
   f.ink.line(tail, p, 0.015, tint, 0, size * 0.43, 0.88);
   const trail =
-    kind === 'encore' || kind === 'highNote'
+    kind === 'encore' || kind === 'highNote' || kind === 'timeBomb'
       ? 0xb832db
-      : kind === 'hawk'
-        ? 0xff9331
+      : kind === 'hawk' ||
+          kind === 'explosiveCharge' ||
+          kind === 'busterShot' ||
+          kind === 'volcanicFissure' ||
+          kind === 'forgeRamIn' ||
+          kind === 'forgeRamOut'
+        ? 0xff7020
         : kind === 'shuriken'
           ? 0xff2515
-          : 0x137aff;
+          : kind === 'undertowAxe'
+            ? 0x26c6b8
+            : 0x137aff;
   f.ink.line(tail, p, 0.012, trail, 0, size * 0.25, 0.76);
   f.light.line(tail, p, 0.019, tint, 0, size * 0.72, 0.35);
   f.light.sprite(p, size * 1.26, tint, 0.57);
@@ -374,6 +399,49 @@ export function projectile(f: Radiance, m: Missile, now: number, dt: number, hos
         1 - d / 5,
       );
     }
+  } else if (kind === 'explosiveCharge' || kind === 'busterShot') {
+    const rad = kind === 'busterShot' ? 0.95 : 0.42;
+    f.crystal(up(p, -rad), up(p, rad), rad * 0.72, 0x8b2f0e, 0xff7c24, ivory);
+    slash(f, p, time * 14, rad * 1.35, 4.4, 0.24, sun, 0.94, 0.45);
+    f.star(p, rad * 1.15, sun);
+  } else if (kind === 'volcanicFissure') {
+    // Cracked lava trench burning along the ground behind the fissure tip.
+    f.ink.line(base, along(base, angle, -len), 0.55, 0x3a120c, 0.92, 0.18, 0.4);
+    f.ink.line(base, along(base, angle, -len), 0.24, 0xff7c1c, 0.96, 0.08, 0.7, sun);
+    for (let i = 0; i < 4; i++) {
+      const root = along(base, angle, -i * 0.55, (i % 2 ? 1 : -1) * 0.26);
+      f.crystal(root, up(root, 0.55 + 0.2 * noise(i)), 0.18, 0x4a160c, 0xff621a, sun);
+    }
+  } else if (kind === 'forgeRamIn' || kind === 'forgeRamOut') {
+    // Colossal horned elemental magma ram stampeding through flames.
+    const c = kind === 'forgeRamOut' ? sun : 0xff6418;
+    f.crystal(along(p, angle, -1.7), along(p, angle, 1.3), 0.72, 0x61190c, c, ivory);
+    for (const side of [-1, 1]) {
+      const hornBase = along(p, angle, 0.45, side * 0.55, 0.45);
+      const hornTip = along(p, angle, 1.35, side * 1.38, 0.88);
+      f.crystal(hornBase, hornTip, 0.26, 0x7c220c, sun, ivory);
+      slash(f, along(p, angle, 0.2, side * 0.7), angle + side * 0.9, 1.85, 2.2, 0.34, c, 0.9);
+    }
+    f.star(along(p, angle, 1.15), 1.35, sun);
+  } else if (kind === 'timeBomb') {
+    const dest = world(m.b);
+    f.ink.band(dest, 1.4, 0.055, purple, 0.78);
+    sigil(f, dest, 1.4 * progress, time * 1.2, sun, 0.7, 6);
+    f.crystal(up(p, -0.45), up(p, 0.45), 0.36, 0x4b1c88, purple, ivory);
+    slash(f, p, time * 15, 0.7, 4.4, 0.18, sun, 0.92, 0.6);
+    f.star(p, 0.68, sun);
+  } else if (kind === 'undertowAxe') {
+    shuriken(f, p, 1.05, time * 20);
+    slash(f, p, time * 20, 1.15, 5.1, 0.32, mint, 0.96);
+    f.star(p, 0.72, ivory, 0.9, time * 10);
+  } else if (kind === 'shockingOrb') {
+    f.ink.sprite(p, 0.72, ice, 0.92, 4);
+    f.light.sprite(p, 1.35, 0x38d8ff, 0.84);
+    for (let i = 0; i < 4; i++) {
+      const a = time * 14 + (i * tau) / 4;
+      f.ink.line(p, along(p, a, 0.95, 0, Math.sin(a) * 0.4), 0.09, ivory, 0.95, 0.02, 0.4, ice);
+    }
+    f.star(p, 0.92, ice, 1, time * 8);
   } else {
     for (let i = -1; i <= 1; i++) {
       const k = i === 0 ? 1 : 0.58;

@@ -75,6 +75,8 @@ export class Shop {
       const b = (event.target as Element).closest<HTMLButtonElement>('[data-item]');
       if (!b || !hero.canShop) return;
       const i = Number(b.dataset.item);
+      if (hero.hero === 'leif' && hero.alive && !hero.inBase && gear[i].tier === 'consumable')
+        return;
       const choice = purchase(hero.items, i);
       if (!choice.blocked && choice.cost <= hero.gold) this.trade('buy', i);
     };
@@ -97,8 +99,13 @@ export class Shop {
       Armor: u.armor,
       MR: u.ward,
     };
-    const key = [this.tab, i, this.slot, u.canShop, u.level, ...u.items].join('/');
-    const { cost, blocked } = purchase(u.items, i);
+    const forgeOnly = u.hero === 'leif' && u.alive && !u.inBase && u.canForge;
+    const key = [this.tab, i, this.slot, u.canShop, forgeOnly, u.level, ...u.items].join('/');
+    const { cost, blocked: rawBlocked } = purchase(u.items, i);
+    const blocked =
+      forgeOnly && gear[i].tier === 'consumable'
+        ? 'Fountain required'
+        : rawBlocked;
     if (this.signature !== key) {
       this.signature = key;
       const item = gear[i];
@@ -120,7 +127,7 @@ export class Shop {
       if (this.tab === 'recommended') {
         const startList = [...new Set(openingItems(u.hero, u.lane === 3))];
         shelfHtml = `
-          <h3>Starter · ${heroes[u.hero].name} (${heroes[u.hero].lolChampion})</h3>
+          <h3>Starter · ${heroes[u.hero].name}</h3>
           <div class="wares grid6">${startList.map(button).join('')}</div>
           <h3>Core Build</h3>
           <div class="wares grid6">${builds[u.hero].map(button).join('')}</div>
@@ -156,8 +163,10 @@ export class Shop {
       const action = !u.canShop
         ? '<button class="outlined" data-do="shopRecall">Recall to buy</button>'
         : this.slot >= 0
-          ? `<button class="outlined" data-trade="sell">Sell · ${refund(i)} gold</button>`
-          : `<button class="gold" data-trade="buy" ${blocked ? 'disabled' : ''}>${blocked || 'Buy · ' + cost + ' gold'}</button>`;
+          ? forgeOnly
+            ? '<button class="outlined" data-do="shopRecall">Recall to sell</button>'
+            : `<button class="outlined" data-trade="sell">Sell · ${refund(i)} gold</button>`
+          : `<button class="gold" data-trade="buy" ${blocked ? 'disabled' : ''}>${blocked || (forgeOnly ? 'Forge · ' : 'Buy · ') + cost + ' gold'}</button>`;
 
       const details = itemDetails(i);
       // Redrawing the shelves should leave keyboard focus and scroll position
@@ -217,14 +226,24 @@ export class Shop {
     const hint = this.panel.querySelector('#shopHint')!;
     const sellPct = this.panel.dataset.sellPct || '70';
     const msg = !u.canShop
-      ? 'Shop at your Nexus fountain or while defeated.'
+      ? u.hero === 'leif'
+        ? 'Shop at your Nexus fountain, or leave combat for 4s to use Living Forge.'
+        : 'Shop at your Nexus fountain or while defeated.'
       : this.slot >= 0
-        ? `Sell for ${sellPct}% of the full price.`
+        ? forgeOnly
+          ? 'Return to your Nexus fountain to sell items.'
+          : `Sell for ${sellPct}% of the full price.`
         : blocked
-          ? 'Select an inventory item to sell.'
+          ? forgeOnly && gear[i].tier === 'consumable'
+            ? 'Living Forge cannot craft consumables away from base.'
+            : forgeOnly
+              ? 'Return to your Nexus fountain to sell items.'
+              : 'Select an inventory item to sell.'
           : u.gold < cost
             ? 'Need ' + (cost - u.gold) + ' more gold'
-            : 'Right-click an item to buy directly. Hotkeys 1–6 use actives/potions.';
+            : forgeOnly
+              ? 'Living Forge: craft non-consumable items anywhere out of combat.'
+              : 'Right-click an item to buy directly. Hotkeys 1–6 use actives/potions.';
     if (hint.textContent !== msg) hint.textContent = msg;
   }
 }
