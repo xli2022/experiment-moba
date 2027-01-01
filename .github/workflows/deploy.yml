@@ -35,7 +35,8 @@ jobs:
           cache: npm
 
       - run: npm ci
-      - run: npm test
+      - name: Run tests excluding long match simulations
+        run: npm run test:deploy
 
       - name: Read the Pages base path
         id: pages

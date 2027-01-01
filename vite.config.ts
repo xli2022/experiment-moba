@@ -13,5 +13,9 @@ export default defineConfig(({ command, isPreview }) => ({
     chunkSizeWarningLimit: 850,
     license: { fileName: 'third-party-licenses.md' },
   },
-  test: { include: ['tests/**/*.test.ts'], testTimeout: 30000 },
+  test: {
+    include: ['tests/**/*.test.ts'],
+    testTimeout: 30000,
+    tags: [{ name: 'simulation', description: 'Multi-minute match simulations' }],
+  },
 }));

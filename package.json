@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "test:deploy": "vitest run --tags-filter=!simulation",
     "typecheck": "tsc --noEmit",
     "test:balance": "node scripts/check-balance.mjs",
     "test:browser": "npm run build && node scripts/check-browser.mjs",

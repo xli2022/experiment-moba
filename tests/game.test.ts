@@ -360,21 +360,25 @@ it('supports Health Potion healing, Zhonya Stasis, and 8s Recall interrupted by 
   expect(p.inBase).toBe(true);
 });
 
-it('runs a reproducible deterministic AI match with identical lockstep checksums', () => {
-  const a = new Game(),
-    b = new Game();
-  let peak = 0;
-  for (let i = 0; i < 4 * 60 * HZ && a.winner === -1; i++) {
-    step(a);
-    step(b);
-    peak = Math.max(peak, a.units.length);
-    if (i % 120 === 0) expect(a.checksum()).toBe(b.checksum());
-  }
-  expect(peak).toBeGreaterThan(40);
-  expect(peak).toBeLessThan(220);
-  expect(a.checksum()).toBe(b.checksum());
-  expect(a.heroes.some((h) => h.items.length > 0 && h.cs > 0)).toBe(true);
-});
+it(
+  'runs a reproducible deterministic AI match with identical lockstep checksums',
+  { tags: 'simulation' },
+  () => {
+    const a = new Game(),
+      b = new Game();
+    let peak = 0;
+    for (let i = 0; i < 4 * 60 * HZ && a.winner === -1; i++) {
+      step(a);
+      step(b);
+      peak = Math.max(peak, a.units.length);
+      if (i % 120 === 0) expect(a.checksum()).toBe(b.checksum());
+    }
+    expect(peak).toBeGreaterThan(40);
+    expect(peak).toBeLessThan(220);
+    expect(a.checksum()).toBe(b.checksum());
+    expect(a.heroes.some((h) => h.items.length > 0 && h.cs > 0)).toBe(true);
+  },
+);
 
 it('matches LoL separate pathRadius vs gameplay radius, local unit steering, and Ghosting', () => {
   const g = new Game(solo('lancelot'));

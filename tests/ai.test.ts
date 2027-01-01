@@ -351,66 +351,70 @@ it('keeps Support Azura independent in Bot lane instead of following Jungler, Mi
   expect(dist2(anchorPt, pt(0, 0))).toBeLessThan(dist2(adc, pt(0, 0)));
 });
 
-it('keeps Jungler out of Mid lane when all camps are cleared and keeps ranged bots inside monster leash radius', () => {
-  const g = new Game();
-  // Advance past 1:30 camp spawn
-  run(g, CAMP_SPAWN_TICK + 2);
-  const jg = g.heroes[3]; // Team 0 Jungler Masamune
-  Object.assign(jg, { x: -2400, z: 1200, level: 4, hp: jg.max });
+it(
+  'keeps Jungler out of Mid lane when all camps are cleared and keeps ranged bots inside monster leash radius',
+  { tags: 'simulation' },
+  () => {
+    const g = new Game();
+    // Advance past 1:30 camp spawn
+    run(g, CAMP_SPAWN_TICK + 2);
+    const jg = g.heroes[3]; // Team 0 Jungler Masamune
+    Object.assign(jg, { x: -2400, z: 1200, level: 4, hp: jg.max });
 
-  // Clear all non-epic camps and set future respawn timers (simulating full jungle clear)
-  for (const c of g.camps) {
-    if (c.epic) continue;
-    for (const id of c.aliveIds) {
-      const m = g.get(id);
-      if (m) m.hp = 0;
+    // Clear all non-epic camps and set future respawn timers (simulating full jungle clear)
+    for (const c of g.camps) {
+      if (c.epic) continue;
+      for (const id of c.aliveIds) {
+        const m = g.get(id);
+        if (m) m.hp = 0;
+      }
+      c.aliveIds = [];
+      c.respawnAt = g.tick + 40 * HZ;
     }
-    c.aliveIds = [];
-    c.respawnAt = g.tick + 40 * HZ;
-  }
-  run(g, HZ);
-  // Jungler must NOT default into Mid lane stealing Mid's wave — stays in JUNGLE/DEFEND/ROAM!
-  expect(jg.aiGoal).not.toBe(AI_GOAL.LANE);
+    run(g, HZ);
+    // Jungler must NOT default into Mid lane stealing Mid's wave — stays in JUNGLE/DEFEND/ROAM!
+    expect(jg.aiGoal).not.toBe(AI_GOAL.LANE);
 
-  // Test ranged bot (Fee) + Jungler attacking Elemental Drake: Fee steps strictly inside Drake's leash radius (no reset!)
-  const g2 = duelSetup();
-  run(g2, DRAGON_SPAWN_TICK + 2);
-  const dragonCamp = g2.camps.find((c) => c.type === 'dragon')!;
-  const drake = g2.get(dragonCamp.aliveIds[0])!;
-  const ashe = g2.heroes[0];
-  const allyJg = g2.heroes[3];
-  Object.assign(ashe, {
-    x: drake.homeX - 780,
-    z: drake.homeZ + 380,
-    bot: true,
-    hold: false,
-    level: 9,
-  });
-  ashe.ranks = [4, 2, 1, 1];
-  ashe.items = [ITEM.KRAKEN_SLAYER, ITEM.BERSERKERS_GREAVES];
-  ashe.rebuild();
-  ashe.hp = ashe.max;
-  ashe.mana = ashe.maxMana;
-  Object.assign(allyJg, {
-    x: drake.homeX - 350,
-    z: drake.homeZ + 220,
-    bot: true,
-    hold: false,
-    level: 9,
-  });
-  allyJg.ranks = [4, 2, 1, 1];
-  allyJg.items = [ITEM.SCORCHCLAW_PUP, ITEM.LICH_BANE];
-  allyJg.rebuild();
-  allyJg.hp = allyJg.max;
-  allyJg.mana = allyJg.maxMana;
+    // Test ranged bot (Fee) + Jungler attacking Elemental Drake: Fee steps strictly inside Drake's leash radius (no reset!)
+    const g2 = duelSetup();
+    run(g2, DRAGON_SPAWN_TICK + 2);
+    const dragonCamp = g2.camps.find((c) => c.type === 'dragon')!;
+    const drake = g2.get(dragonCamp.aliveIds[0])!;
+    const ashe = g2.heroes[0];
+    const allyJg = g2.heroes[3];
+    Object.assign(ashe, {
+      x: drake.homeX - 780,
+      z: drake.homeZ + 380,
+      bot: true,
+      hold: false,
+      level: 9,
+    });
+    ashe.ranks = [4, 2, 1, 1];
+    ashe.items = [ITEM.KRAKEN_SLAYER, ITEM.BERSERKERS_GREAVES];
+    ashe.rebuild();
+    ashe.hp = ashe.max;
+    ashe.mana = ashe.maxMana;
+    Object.assign(allyJg, {
+      x: drake.homeX - 350,
+      z: drake.homeZ + 220,
+      bot: true,
+      hold: false,
+      level: 9,
+    });
+    allyJg.ranks = [4, 2, 1, 1];
+    allyJg.items = [ITEM.SCORCHCLAW_PUP, ITEM.LICH_BANE];
+    allyJg.rebuild();
+    allyJg.hp = allyJg.max;
+    allyJg.mana = allyJg.maxMana;
 
-  run(g2, 5 * HZ);
-  expect(ashe.aiGoal).toBe(AI_GOAL.OBJECTIVE);
-  expect(drake.hp).toBeLessThan(drake.max);
-  expect(drake.resetting).toBe(false);
-  expect(drake.patience).toBeGreaterThan(50);
-  expect(near(ashe, pt(drake.homeX, drake.homeZ), drake.leash)).toBe(true);
-});
+    run(g2, 5 * HZ);
+    expect(ashe.aiGoal).toBe(AI_GOAL.OBJECTIVE);
+    expect(drake.hp).toBeLessThan(drake.max);
+    expect(drake.resetting).toBe(false);
+    expect(drake.patience).toBeGreaterThan(50);
+    expect(near(ashe, pt(drake.homeX, drake.homeZ), drake.leash)).toBe(true);
+  },
+);
 
 it('sells the starter only when the final build item is affordable', () => {
   const g = duelSetup();

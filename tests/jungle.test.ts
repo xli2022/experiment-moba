@@ -270,19 +270,23 @@ it('implements Scuttle Speed Shrine, Dragon Soul -> Elder 20% execute, Rift Hera
   expect(p.recall).toBe(Math.round(RECALL / 2));
 });
 
-it('keeps lockstep checksums bit-identical across full 6-minute matches with junglers, camps, and Dragon', () => {
-  const a = new Game(),
-    b = new Game();
-  for (let i = 0; i < 6 * 60 * HZ; i++) {
-    step(a);
-    step(b);
-    if (i % 600 === 0) expect(a.checksum()).toBe(b.checksum());
-  }
-  expect(a.checksum()).toBe(b.checksum());
-  // Both bot junglers actively farmed multiple camps and leveled up via neutral monsters!
-  expect(a.heroes.some((h) => h.jungleCamps >= 4)).toBe(true);
-  expect(near(a.camps[0], campDefs[0], 1)).toBe(true);
-});
+it(
+  'keeps lockstep checksums bit-identical across full 6-minute matches with junglers, camps, and Dragon',
+  { tags: 'simulation' },
+  () => {
+    const a = new Game(),
+      b = new Game();
+    for (let i = 0; i < 6 * 60 * HZ; i++) {
+      step(a);
+      step(b);
+      if (i % 600 === 0) expect(a.checksum()).toBe(b.checksum());
+    }
+    expect(a.checksum()).toBe(b.checksum());
+    // Both bot junglers actively farmed multiple camps and leveled up via neutral monsters!
+    expect(a.heroes.some((h) => h.jungleCamps >= 4)).toBe(true);
+    expect(near(a.camps[0], campDefs[0], 1)).toBe(true);
+  },
+);
 
 it('uses the Smite number shown in the HUD even with a jungle companion', () => {
   const { g, p } = arena();
