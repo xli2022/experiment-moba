@@ -93,8 +93,8 @@ Pick a hero first, then open **Multiplayer**. Choose the same connection mode on
 
 ## Adding a hero model
 
-1. Add `assets/heroes/Name/Name_lowpoly_animated.glb` and `assets/heroes/Name/portrait.webp`. Match the existing 156 × 156 square portraits. Keep Blender projects local. Git ignores them.
-2. Export a skinned model about 1.75 units tall at the origin, facing +Z with +Y up. Include `idle`, `walk`, `run`, `attack` and `die` clips. [Actors](src/render/actors.ts) switch from walking to running at 370 movement speed.
+1. Add `Name_lowpoly_animated.glb` for matches, `Name_model.glb` for the lobby and a 156 × 156 `portrait.webp` to `assets/heroes/Name/`. Keep Blender projects local. Git ignores them.
+2. Export a skinned model about 1.75 units tall at the origin, facing +Z with +Y up. Name its body mesh `Name_LowPoly`, keep equipment separate and include `idle`, `walk`, `run`, `attack` and `die` clips. Export the detailed body alone in the same bind pose with transforms applied. The [lobby preview](src/render/lobbyModel.ts) fits it to the selected hero's rig and keeps the equipment and idle animation. [Battle actors](src/render/actors.ts) switch from walking to running at 370 movement speed.
 3. Register the hero, passive, attack release pose and four skills in [heroes.ts](src/game/heroes.ts). The key doubles as the network hero ID. Use it for the model and portrait URLs in [heroArt.ts](src/render/heroArt.ts), the gallery colors in [attunement.ts](src/render/attunement.ts) and the skill icons in [common.ts](src/ui/common.ts).
 4. Add starting items and a suggested build in [items.ts](src/game/items.ts). Implement the mechanics in [game.ts](src/game/game.ts) and bot decisions in [ai.ts](src/game/ai.ts). Increment `PROTOCOL` in [lockstep.ts](src/net/lockstep.ts) for incompatible gameplay changes so different builds cannot start together.
 5. Connect combat events to [impacts](src/render/impacts.ts), [projectiles](src/render/spellArt.ts), [persistent effects](src/render/enchantments.ts) and [combat sounds](src/ui/combatSound.ts). Check the four skills in [effects.test.ts](tests/effects.test.ts) and keep the lobby previews silent.

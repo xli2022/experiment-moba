@@ -53,6 +53,7 @@ async function init() {
     dismiss();
     el('#notice').hidden = true;
     el('#selection').hidden = true;
+    gallery.releasePreview();
     view ??= new battle.BattleView(renderer);
     session = new Session(match, view, quit);
   }

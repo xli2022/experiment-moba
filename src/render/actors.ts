@@ -6,20 +6,22 @@ import type { Unit } from '../game/units';
 import { heroArt } from './heroArt';
 
 const assets = new Map<HeroId, GLTF>();
+export function prepareHeroMesh(mesh: T.Mesh) {
+  mesh.frustumCulled = false;
+  const m = mesh.material as T.MeshStandardMaterial;
+  m.metalness = 0.48;
+  m.normalScale.setScalar(0.72);
+  m.emissiveIntensity = 0.85;
+  if (m.map) m.map.anisotropy = 4;
+}
+
 export async function loadHeroes(progress: (loaded: number, total: number) => void) {
   const loader = new GLTFLoader();
   await Promise.all(
     heroIds.map(async (id) => {
       const asset = await loader.loadAsync(heroArt[id].model);
       asset.scene.traverse((obj) => {
-        if (obj instanceof T.Mesh) {
-          obj.frustumCulled = false;
-          const m = obj.material as T.MeshStandardMaterial;
-          m.metalness = 0.48;
-          m.normalScale.setScalar(0.72);
-          m.emissiveIntensity = 0.85;
-          if (m.map) m.map.anisotropy = 4;
-        }
+        if (obj instanceof T.Mesh) prepareHeroMesh(obj);
       });
       assets.set(id, asset);
       progress(assets.size, heroIds.length);

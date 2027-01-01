@@ -1,13 +1,28 @@
 import { readFile } from 'node:fs/promises';
-import { beforeAll, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { heroes, heroIds } from '../src/game/heroes';
 import { Actor, loadHeroes } from '../src/render/actors';
+import { heroArt } from '../src/render/heroArt';
+import { showLobbyModel } from '../src/render/lobbyModel';
+import { fitLobbyModel, type FitRequest, type Skin } from '../src/render/skin';
 
 beforeAll(async () => {
   // Parse the shipped rigs and clips in Node, leaving texture decoding to Chrome.
   vi.stubGlobal('self', globalThis);
   vi.stubGlobal('createImageBitmap', async () => ({}));
+  // Run the same fitting code in-process. Chrome exercises the real worker.
+  vi.stubGlobal(
+    'Worker',
+    class {
+      onmessage!: (event: { data: Skin[] }) => void;
+      postMessage(request: FitRequest) {
+        this.onmessage({ data: fitLobbyModel(request) });
+      }
+      terminate() {}
+    },
+  );
   const loader = vi.spyOn(GLTFLoader.prototype, 'loadAsync').mockImplementation(async function (
     this: GLTFLoader,
     url,
@@ -19,8 +34,54 @@ beforeAll(async () => {
     await loadHeroes(() => {});
   } finally {
     loader.mockRestore();
-    vi.unstubAllGlobals();
   }
+});
+afterAll(() => vi.unstubAllGlobals());
+
+it.each(heroIds)('fits the detailed %s body only to the lobby rig', async (id) => {
+  const preview = new Actor(id);
+  const controller = new AbortController();
+  const bodyName = heroes[id].name + '_LowPoly';
+  const body = preview.root.getObjectByName(bodyName) as T.SkinnedMesh;
+  const data = await readFile(new URL(heroArt[id].lobbyModel));
+  const request = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(data));
+  try {
+    await showLobbyModel(id, preview, controller.signal);
+    expect(request).toHaveBeenCalledWith(heroArt[id].lobbyModel, { signal: controller.signal });
+  } finally {
+    request.mockRestore();
+  }
+  expect(body.visible).toBe(false);
+  const detail: T.SkinnedMesh[] = [];
+  preview.root.traverseVisible((part) => {
+    if (part instanceof T.SkinnedMesh && part.skeleton === body.skeleton) detail.push(part);
+  });
+  const vertices = detail.reduce((n, part) => n + part.geometry.attributes.position.count, 0);
+  expect(vertices).toBeGreaterThan(body.geometry.attributes.position.count * 5);
+  expect(preview.current!.isRunning()).toBe(true);
+  // The detailed export starts with outstretched arms. It should now follow
+  // the animated silhouette to within a few centimeters in the idle pose.
+  preview.mixer.update(0.6);
+  preview.root.updateMatrixWorld();
+  const pose = new T.Box3().setFromObject(body, true);
+  const fitted = new T.Box3();
+  for (const part of detail) fitted.expandByObject(part, true);
+  expect(fitted.min.distanceTo(pose.min)).toBeLessThan(0.05);
+  expect(fitted.max.distanceTo(pose.max)).toBeLessThan(0.05);
+
+  const battle = new Actor(id, true);
+  const inGame = battle.root.getObjectByName(bodyName) as T.SkinnedMesh;
+  expect(inGame.visible).toBe(true);
+  expect(inGame.geometry).toBe(body.geometry);
+  expect(battle.root.getObjectByName(detail[0].name)).toBeUndefined();
+  const disposed = vi.fn();
+  detail[0].geometry.addEventListener('dispose', disposed);
+  controller.abort();
+  expect(disposed).toHaveBeenCalledOnce();
+  expect(body.visible).toBe(true);
+  expect(preview.root.getObjectByName(detail[0].name)).toBeUndefined();
+  preview.dispose();
+  battle.dispose();
 });
 
 it.each(heroIds)('animates %s at base speed, under slows and with upgraded boots', (id) => {

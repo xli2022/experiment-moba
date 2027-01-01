@@ -62,6 +62,17 @@ async function solo() {
   page.setDefaultTimeout(16000);
   try {
     await page.addInitScript(() => {
+      // Every detailed body has a mesh with over 10,000 triangles. None of
+      // the animated fallbacks do. Wait for an actual draw before the snapshot.
+      const gl = WebGL2RenderingContext.prototype;
+      const draw = gl.drawElements;
+      gl.drawElements = function (mode, count) {
+        if (mode === this.TRIANGLES && count > 30000) {
+          const selection = document.querySelector('#selection');
+          if (selection && !selection.hidden) window.detailedHero = selection.dataset.current;
+        }
+        return draw.apply(this, arguments);
+      };
       Object.defineProperty(window, 'localStorage', {
         get() {
           throw new DOMException('Site storage disabled', 'SecurityError');
@@ -179,13 +190,13 @@ async function solo() {
         assert.deepEqual(clips, [], 'unexpected lobby sound for ' + label);
         skills.add(label);
       }
-      await page.waitForTimeout(650);
+      await page.waitForFunction((hero) => window.detailedHero === hero, id);
       await snap(page, id === 'fee' ? 'select' : id);
     }
     assert.equal(skills.size, 20);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.click('[data-hero=masamune]');
-    await page.waitForTimeout(550);
+    await page.waitForFunction(() => window.detailedHero === 'masamune');
     await snap(page, 'mobile');
     await checkRoster();
     for (const button of await page.locator('[data-hero]').all()) {
@@ -194,7 +205,10 @@ async function solo() {
     }
     await page.setViewportSize({ width: 1366, height: 768 });
     await page.click('[data-hero=fee]');
-    console.log('five portraits, twenty silent skill descriptions and mobile selector passed');
+    await page.waitForFunction(() => window.detailedHero === 'fee');
+    console.log(
+      'five detailed heroes, portraits, twenty silent skill descriptions and mobile selector passed',
+    );
     await page.click('[data-do=play]');
     await page.waitForSelector('.hud');
     assert.equal(await page.locator('#objective strong').textContent(), 'Pridefall Kingdom');
@@ -281,6 +295,9 @@ async function solo() {
     assert.equal(await page.locator('#time').textContent(), now, 'solo shop pauses simulation');
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
+    await page.evaluate(() => {
+      window.detailedHero = undefined;
+    });
     await page.click('[data-do=leave]');
     await page.click('[data-do=exit]');
     assert.equal(
@@ -288,6 +305,7 @@ async function solo() {
       0,
       'returning to selection does not replay intro',
     );
+    await page.waitForFunction(() => window.detailedHero === 'fee');
     await page.click('[data-hero=lancelot]');
     await page.click('[data-do=play]');
     await page.waitForSelector('.hud');

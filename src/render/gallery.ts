@@ -2,6 +2,7 @@ import * as T from 'three';
 import { Actor, lights } from './actors';
 import { heroIds, heroes, type HeroId } from '../game/heroes';
 import { attunement } from './attunement';
+import { showLobbyModel } from './lobbyModel';
 
 // Portrait framing leaves room for floating crystals, Lancelot's sword
 // and the name ribbon above the character.
@@ -20,6 +21,7 @@ export class Gallery {
   selected: HeroId = heroIds[0];
   rotation = 0;
   private age = 0;
+  private preview?: AbortController;
   private magic = attunement();
   private reduced = matchMedia('(prefers-reduced-motion: reduce)');
   constructor(private renderer: T.WebGLRenderer) {
@@ -37,6 +39,7 @@ export class Gallery {
     this.select(heroIds[0]);
   }
   select(id: HeroId) {
+    if (this.selected !== id) this.releasePreview();
     this.actors[this.selected].root.visible = false;
     this.selected = id;
     this.magic.select(id);
@@ -44,9 +47,21 @@ export class Gallery {
     this.actors[id].root.visible = true;
     this.age = 0;
   }
+  releasePreview() {
+    this.preview?.abort();
+    this.preview = undefined;
+  }
   draw(dt: number) {
     const a = this.actors[this.selected];
     this.age += dt;
+    // Skip heroes passed over while cycling through the roster. The animated
+    // model remains available immediately, even if the detailed asset fails.
+    if (!this.preview && this.age >= 0.15) {
+      const { signal } = (this.preview = new AbortController());
+      void showLobbyModel(this.selected, a, signal).catch((error) => {
+        if (!signal.aborted) console.warn('Using the standard hero preview', error);
+      });
+    }
     const ratio = innerWidth / innerHeight;
     const mobile = ratio <= 0.89;
     const height = mobile ? portraitHeight[this.selected] : 2.98;
