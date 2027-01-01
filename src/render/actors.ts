@@ -5,7 +5,8 @@ import { heroIds, type HeroId } from '../game/heroes';
 import type { Unit } from '../game/units';
 import { heroArt } from './heroArt';
 
-const assets = new Map<HeroId, GLTF>();
+const assets = new Map<HeroId, Pick<GLTF, 'scene' | 'animations'>>();
+
 export function prepareHeroMesh(mesh: T.Mesh) {
   mesh.frustumCulled = false;
   const m = mesh.material as T.MeshStandardMaterial;
@@ -15,15 +16,64 @@ export function prepareHeroMesh(mesh: T.Mesh) {
   if (m.map) m.map.anisotropy = 4;
 }
 
-export async function loadHeroes(progress: (loaded: number, total: number) => void) {
+const mobileTextureSize = 512;
+
+// Older browsers may use HTML images or ignore ImageBitmap's resize options.
+// Keep a reloadable source for WebGL context restoration.
+function fitTexture(texture: T.Texture) {
+  const image = texture.image as ImageBitmap | HTMLImageElement;
+  const scale = mobileTextureSize / Math.max(image.width, image.height);
+  if (scale >= 1) return;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(image.width * scale));
+  canvas.height = Math.max(1, Math.round(image.height * scale));
+  const ctx = canvas.getContext('2d')!;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  texture.image = canvas;
+  if ('close' in image) image.close();
+}
+
+// The roster's 41 embedded maps take 404 MiB decoded, before GPU mipmaps.
+// Download the GLBs in parallel but only decode one map at a time.
+export function limitHeroTextures(loader: GLTFLoader) {
+  let pending: Promise<unknown> = Promise.resolve();
+  loader.register((parser) => {
+    if (parser.textureLoader instanceof T.ImageBitmapLoader) {
+      parser.textureLoader.setOptions({
+        premultiplyAlpha: 'none',
+        resizeWidth: mobileTextureSize,
+        resizeQuality: 'high',
+      });
+    }
+    return {
+      name: 'PridefallMobileTextures',
+      loadTexture(index) {
+        const ready = pending.then(async () => {
+          const texture = await parser.loadTexture(index);
+          if (texture?.image) fitTexture(texture);
+          return texture;
+        });
+        pending = ready;
+        return ready;
+      },
+    };
+  });
+}
+
+export async function loadHeroes(
+  progress: (loaded: number, total: number) => void,
+  compact = false,
+) {
   const loader = new GLTFLoader();
+  if (compact) limitHeroTextures(loader);
   await Promise.all(
     heroIds.map(async (id) => {
-      const asset = await loader.loadAsync(heroArt[id].model);
-      asset.scene.traverse((obj) => {
+      const { scene, animations } = await loader.loadAsync(heroArt[id].model);
+      scene.traverse((obj) => {
         if (obj instanceof T.Mesh) prepareHeroMesh(obj);
       });
-      assets.set(id, asset);
+      assets.set(id, { scene, animations });
       progress(assets.size, heroIds.length);
     }),
   );

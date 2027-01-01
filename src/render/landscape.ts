@@ -14,8 +14,8 @@ export function canvas(w: number, h = w) {
   return c;
 }
 
-function paintGround() {
-  const c = canvas(4096),
+function paintGround(size: number) {
+  const c = canvas(size),
     mask = canvas(1024),
     water = mask.getContext('2d')!,
     ctx = c.getContext('2d')!,
@@ -366,8 +366,8 @@ function bank(z: number) {
   return z + 1.65 * Math.sin(z * 0.22) + 0.38 * Math.sin(z * 0.84);
 }
 
-export function terrain(fog: T.Texture) {
-  const { c, mask, halo } = paintGround(),
+export function terrain(fog: T.Texture, size: number) {
+  const { c, mask, halo } = paintGround(size),
     batch = new Scenery(randomSource(3002));
   let r = randomSource(7355);
   const pick = (colors: string[]) => colors[Math.floor(r() * colors.length)];

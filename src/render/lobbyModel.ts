@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { heroes, type HeroId } from '../game/heroes';
-import { type Actor, prepareHeroMesh } from './actors';
+import { type Actor, limitHeroTextures, prepareHeroMesh } from './actors';
 import { heroArt } from './heroArt';
 import type { FitRequest, Skin } from './skin';
 
@@ -49,20 +49,27 @@ function dispose(scene: T.Group) {
   }
 }
 
-export async function showLobbyModel(id: HeroId, actor: Actor, signal: AbortSignal) {
+export async function showLobbyModel(
+  id: HeroId,
+  actor: Actor,
+  signal: AbortSignal,
+  compact = false,
+) {
   const body = actor.root.getObjectByName(heroes[id].name + '_LowPoly');
   if (!(body instanceof T.SkinnedMesh)) throw new Error('Missing animated body for ' + id);
   const response = await fetch(heroArt[id].lobbyModel, { signal });
   if (!response.ok) throw new Error('Could not load lobby model for ' + id);
   const data = await response.arrayBuffer();
   const loader = new GLTFLoader();
-  loader.register(({ textureLoader }) => {
-    // Two separate atlases cover the head and body. Keep the seven square
-    // maps within the memory budget of a single full-screen preview.
-    if (textureLoader instanceof T.ImageBitmapLoader)
-      textureLoader.setOptions({ resizeWidth: 2048, premultiplyAlpha: 'none' });
-    return { name: 'LobbyTextures' };
-  });
+  if (compact) limitHeroTextures(loader);
+  else
+    loader.register(({ textureLoader }) => {
+      // Two separate atlases cover the head and body. Keep the seven square
+      // maps within the memory budget of a single full-screen preview.
+      if (textureLoader instanceof T.ImageBitmapLoader)
+        textureLoader.setOptions({ resizeWidth: 2048, premultiplyAlpha: 'none' });
+      return { name: 'LobbyTextures' };
+    });
   const { scene } = await loader.parseAsync(data, '');
   if (signal.aborted) return dispose(scene);
 

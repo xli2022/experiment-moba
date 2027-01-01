@@ -34,16 +34,19 @@ async function init() {
     alpha: true,
     powerPreference: 'high-performance',
   });
+  // Choose once so rotating a phone never switches to desktop textures.
+  const compact =
+    matchMedia('(pointer: coarse)').matches || renderer.capabilities.maxTextureSize <= 4096;
   // Fetch both scenes in parallel with the hero models.
   const [battle, { Gallery }] = await Promise.all([
     import('./render/battle'),
     import('./render/gallery'),
     loadHeroes((loaded, total) => {
       el('#loader small').textContent = `Loading heroes… ${loaded} / ${total}`;
-    }),
+    }, compact),
   ]);
   await intro;
-  const gallery = new Gallery(renderer);
+  const gallery = new Gallery(renderer, compact);
   const choose = selectScreen(gallery);
   let session: Session | undefined;
   let view: BattleView | undefined;
@@ -54,7 +57,7 @@ async function init() {
     el('#notice').hidden = true;
     el('#selection').hidden = true;
     gallery.releasePreview();
-    view ??= new battle.BattleView(renderer);
+    view ??= new battle.BattleView(renderer, compact);
     session = new Session(match, view, quit);
   }
   function quit(again = false) {
@@ -68,11 +71,13 @@ async function init() {
   window.addEventListener('pagehide', () => lobby.close());
   // Supersample small 1x displays, especially fine weapons and gold inlays.
   // Fall back to native resolution if the device can't sustain the extra work.
-  let supersample = true;
+  let supersample = !compact;
   let slowFrames = 0;
   function resize() {
     const extra = supersample ? Math.min(1.5, Math.sqrt(2400000 / (innerWidth * innerHeight))) : 1;
-    const ratio = Math.min(2, Math.max(devicePixelRatio, extra));
+    const ratio = compact
+      ? Math.min(2, devicePixelRatio, Math.sqrt(1200000 / (innerWidth * innerHeight)))
+      : Math.min(2, Math.max(devicePixelRatio, extra));
     renderer.setDrawingBufferSize(innerWidth, innerHeight, ratio);
     if (session) view?.resize();
   }

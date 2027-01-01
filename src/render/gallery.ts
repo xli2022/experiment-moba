@@ -24,7 +24,10 @@ export class Gallery {
   private preview?: AbortController;
   private magic = attunement();
   private reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  constructor(private renderer: T.WebGLRenderer) {
+  constructor(
+    private renderer: T.WebGLRenderer,
+    private compact: boolean,
+  ) {
     lights(this.scene);
     this.scene.add(this.magic.root);
     for (const id of heroIds) {
@@ -58,7 +61,7 @@ export class Gallery {
     // model remains available immediately, even if the detailed asset fails.
     if (!this.preview && this.age >= 0.15) {
       const { signal } = (this.preview = new AbortController());
-      void showLobbyModel(this.selected, a, signal).catch((error) => {
+      void showLobbyModel(this.selected, a, signal, this.compact).catch((error) => {
         if (!signal.aborted) console.warn('Using the standard hero preview', error);
       });
     }

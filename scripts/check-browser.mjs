@@ -1,8 +1,9 @@
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 import { preview, runnerImport } from 'vite';
 import { strict as assert } from 'node:assert';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { checkMobile } from './check-mobile.mjs';
 
 const { regions, sampleRate } = (await runnerImport(resolve('src/ui/soundBank.ts'))).module;
 const { abilities } = (await runnerImport(resolve('src/ui/combatSound.ts'))).module;
@@ -411,6 +412,15 @@ async function multiplayer(mode) {
 try {
   await mkdir('.checks', { recursive: true });
   await solo();
+  await checkMobile(browser, url);
+  if (process.env.TEST_WEBKIT === '1') {
+    const safari = await webkit.launch();
+    try {
+      await checkMobile(safari, url);
+    } finally {
+      await safari.close();
+    }
+  }
   for (const mode of ['tabs', 'online']) await multiplayer(mode);
   assert.deepEqual(errors, []);
 } finally {

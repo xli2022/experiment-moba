@@ -129,8 +129,8 @@ export class BattleView {
   });
   private mist = canvas(384);
   private fog = new T.CanvasTexture(this.mist);
-  private worldMap = terrain(this.fog);
-  private chart = new Minimap(this.worldMap.atlas, this.worldMap.trees);
+  private worldMap: ReturnType<typeof terrain>;
+  private chart: Minimap;
   private magic = new Radiance();
   private reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   private effects: Animation[] = [];
@@ -154,12 +154,17 @@ export class BattleView {
   aim = -1;
   range = false;
 
-  constructor(private renderer: T.WebGLRenderer) {
+  constructor(
+    private renderer: T.WebGLRenderer,
+    compact: boolean,
+  ) {
+    this.worldMap = terrain(this.fog, compact ? 2048 : 4096);
+    this.chart = new Minimap(this.worldMap.atlas, this.worldMap.trees);
     this.scene.background = back;
     lights(this.scene, this.sun);
     this.scene.add(this.worldMap.land, this.magic.root);
     this.sun.castShadow = true;
-    const size = Math.min(renderer.capabilities.maxTextureSize, innerWidth < 730 ? 1536 : 2048);
+    const size = compact ? 1024 : innerWidth < 730 ? 1536 : 2048;
     this.sun.shadow.mapSize.set(size, size);
     this.sun.shadow.normalBias = 0.022;
     this.sun.shadow.bias = -0.00016;
