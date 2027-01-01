@@ -70,18 +70,28 @@ it.each(heroIds)('fits the detailed %s body only to the lobby rig', async (id) =
   expect(fitted.max.distanceTo(pose.max)).toBeLessThan(0.05);
   if (id === 'yan') {
     const skirt = detail.find((p) => p.name === 'Yan_Skirt')!;
-    const joints = skirt.geometry.attributes.skinIndex.array;
-    const weights = skirt.geometry.attributes.skinWeight.array;
-    const legBones = new Set(
-      body.skeleton.bones
-        .map((b, idx) => (b.name.startsWith('UpperLeg') ? idx : -1))
-        .filter((idx) => idx >= 0),
-    );
-    let legVerts = 0;
-    for (let i = 0; i < weights.length; i += 4) {
-      if (weights[i] > 0.25 && legBones.has(joints[i])) legVerts++;
+    // Yan's front folds blend with the thighs. A thigh can outweigh one
+    // skirt bone, but the skirt bones together must still drive the fold.
+    function maxThighWeight(mesh: T.SkinnedMesh) {
+      const { skinIndex, skinWeight } = mesh.geometry.attributes;
+      let max = 0;
+      for (let i = 0; i < skinIndex.count; i++) {
+        let cloth = 0;
+        let thigh = 0;
+        for (let j = 0; j < 4; j++) {
+          const bone = mesh.skeleton.bones[skinIndex.getComponent(i, j)];
+          const weight = skinWeight.getComponent(i, j);
+          if (bone.name.startsWith('Skirt')) cloth += weight;
+          if (bone.name.startsWith('UpperLeg')) thigh += weight;
+        }
+        // The source body also contains the legs underneath the skirt.
+        if (mesh === body && cloth === 0) continue;
+        if (thigh > 0) expect(cloth).toBeGreaterThan(thigh);
+        max = Math.max(max, thigh);
+      }
+      return max;
     }
-    expect(legVerts).toBe(0);
+    expect(maxThighWeight(skirt)).toBeCloseTo(maxThighWeight(body), 4);
   }
 
   const battle = new Actor(id, true);
