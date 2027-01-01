@@ -38,7 +38,7 @@ export function tabs(code: string): Transport {
 const discoveryRelays = [
   'wss://bucket.coracle.social',
   'wss://relay2.angor.io',
-  'wss://relay.damus.io',
+  'wss://relay.artio.inf.unibe.ch',
   'wss://nos.lol',
   'wss://relay.froth.zone',
 ];
@@ -58,6 +58,9 @@ export async function online(
     {
       appId: 'experiment-veilfall',
       relayConfig: { urls: discoveryRelays },
+      // Bundle ICE candidates with each offer or answer. Sending an event per
+      // candidate causes bursts that public relays can rate-limit.
+      trickleIce: false,
       // Only the host sequences turns. Passive guests discover the host
       // without negotiating extra WebRTC connections with every other guest.
       passive: !hosting,

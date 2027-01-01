@@ -16,7 +16,7 @@ async function signaling(context, subs, limited) {
   await context.routeWebSocket(/^wss:\/\//, (socket) => {
     // The third player can only reach one backup relay. Lose its first
     // message too, so discovery has to retry without another Join click.
-    if (limited && new URL(socket.url()).hostname !== 'relay.damus.io') return;
+    if (limited && new URL(socket.url()).hostname !== 'nos.lol') return;
     let dropFirst = limited;
     const filters = new Map();
     subs.set(socket, filters);
@@ -28,6 +28,7 @@ async function signaling(context, subs, limited) {
         socket.send(JSON.stringify(['EOSE', arg]));
       } else if (type === 'CLOSE') filters.delete(arg);
       else if (type === 'EVENT') {
+        if (JSON.parse(arg.content).candidate) errors.push('Received an unbundled ICE candidate');
         socket.send(JSON.stringify(['OK', arg.id, true, '']));
         if (dropFirst) {
           dropFirst = false;
