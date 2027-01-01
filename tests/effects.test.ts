@@ -8,7 +8,9 @@ import { DashTrail, enchant, fields } from '../src/render/enchantments';
 import { capture, impact, phase, type Animation } from '../src/render/impacts';
 import { Radiance, world } from '../src/render/radiance';
 import { abilities, CombatSound, type SoundId } from '../src/ui/combatSound';
+import { lines, nextLine, type VoiceCue } from '../src/ui/heroVoice';
 import { regions } from '../src/ui/soundBank';
+import { voiceRegions } from '../src/ui/voiceBank';
 import { projectile } from '../src/render/spellArt';
 
 function duel(hero: HeroId) {
@@ -56,19 +58,21 @@ it.each(heroIds)('renders all four %s abilities without changing the match', (he
     const casts: boolean[] = [];
     const audio = new CombatSound();
     const cues: SoundId[] = [];
+    const spoken: VoiceCue[] = [];
     for (let tick = 0; tick < HZ; tick++) {
       const command = { type: 'cast' as const, index, x: enemy.x, z: enemy.z };
       g.step({ tick, orders: tick === 0 ? [{ slot: 0, command }] : [], leavers: [] });
       const hash = g.checksum();
       const seen = new Set(g.units.filter((u) => g.visible(player.team, u)).map((u) => u.id));
       active = capture(active, g, player, seen);
-      audio.tick(g, player, active, player, (id, gain, pan, pitch, travel) => {
+      const line = audio.tick(g, player, active, player, (id, gain, pan, pitch, travel) => {
         cues.push(id);
         expect(gain).toBeGreaterThan(0);
         expect(Math.abs(pan)).toBeLessThanOrEqual(1);
         expect(pitch).toBeGreaterThan(0);
         if (id === 'volley') expect(travel!.pan).toBeGreaterThan(pan);
       });
+      if (line) spoken.push(line);
       const now = g.tick + 0.5;
       f.begin();
       fields(f, g, player, now, () => true);
@@ -89,9 +93,51 @@ it.each(heroIds)('renders all four %s abilities without changing the match', (he
     expect(casts).toEqual(hero === 'azura' && index === 0 ? [false, true] : [false]);
     expect(drew).toBe(true);
     expect(cues.filter((id) => id === abilities[hero][index])).toHaveLength(1);
+    expect(spoken).toEqual(['cast']);
     if (hero === 'azura' && index === 0)
       expect(cues.indexOf('flower')).toBeGreaterThan(cues.indexOf('note'));
   }
+});
+
+it.each(heroIds)('uses every %s recording and rotates through that hero’s takes', (hero) => {
+  const assigned = new Set(Object.values(lines[hero]).flat());
+  expect(assigned).toEqual(new Set(Object.values(voiceRegions[hero])));
+  for (const cue of Object.keys(lines[hero]) as VoiceCue[]) {
+    const takes = lines[hero][cue];
+    expect(takes.length).toBeGreaterThan(1);
+    const played = takes.map(() => nextLine(hero, cue));
+    expect(played).toEqual(takes);
+    expect(nextLine(hero, cue)).toBe(played[0]);
+  }
+});
+
+it('limits spoken movement and spell responses, but always acknowledges a death or respawn', () => {
+  const { g, player, enemy } = duel('azura');
+  const audio = new CombatSound();
+  const seen = new Set([player.id, enemy.id]);
+  const listen = (tick: number, effects: Game['effects'] = []) => {
+    g.tick = tick;
+    g.effects = effects;
+    return audio.tick(g, player, capture([], g, player, seen), player, () => {});
+  };
+  const event = { a: pt(0, 0), b: pt(100, 0), value: 0, from: player.id, to: player.id };
+  const cast = { ...event, kind: 'cast' as const, primaryCast: true };
+  player.vx = 10;
+  expect(listen(1)).toBeUndefined();
+  player.walk.x = 1;
+  expect(listen(2)).toBe('move');
+  player.walk.x = 0;
+  expect(listen(3)).toBeUndefined();
+  player.walk.x = 1;
+  expect(listen(5 * HZ)).toBeUndefined();
+  expect(listen(6 * HZ, [{ ...cast, from: enemy.id }])).toBeUndefined();
+  expect(listen(6 * HZ + 1, [{ ...cast, primaryCast: false }])).toBeUndefined();
+  expect(listen(7 * HZ, [cast])).toBe('cast');
+  expect(listen(7 * HZ + 7, [cast])).toBeUndefined();
+  expect(listen(12 * HZ, [cast])).toBeUndefined();
+  expect(listen(13 * HZ, [{ ...event, kind: 'fall', to: enemy.id }])).toBe('kill');
+  expect(listen(13 * HZ + 1, [{ ...event, kind: 'fall', from: enemy.id }])).toBe('death');
+  expect(listen(21 * HZ, [{ ...event, kind: 'spawn' }])).toBe('select');
 });
 
 it('hides unseen launches, shows a visible hit, and expires it without drawing', () => {
@@ -200,9 +246,8 @@ it.each(['interrupted', 'target in stasis'])('cancels the sword strike when %s',
       player.stun = HZ;
     }
     g.step({ tick, orders: tick === 0 ? [{ slot: 0, command }] : [], leavers: [] });
-    audio.tick(g, player, capture([], g, player, new Set([player.id, enemy.id])), player, (id) =>
-      cues.push(id),
-    );
+    const events = capture([], g, player, new Set([player.id, enemy.id]));
+    expect(audio.tick(g, player, events, player, (id) => cues.push(id))).toBeUndefined();
   }
   expect(cues).toContain('charge');
   expect(cues).not.toContain('justice');
@@ -213,12 +258,15 @@ it('keeps High Note impacts distinct from echoes launched on the same tick', () 
   player.echoCount = 2;
   const audio = new CombatSound();
   const cues: SoundId[] = [];
+  const releases: boolean[] = [];
   const command = { type: 'cast' as const, index: 0, x: 455, z: 0 };
   for (let tick = 0; tick < HZ; tick++) {
     g.step({ tick, orders: tick === 0 ? [{ slot: 0, command }] : [], leavers: [] });
     const effects = capture([], g, player, new Set([player.id, enemy.id]));
+    for (const e of effects) if (e.kind === 'cast' && !e.landing) releases.push(!!e.primaryCast);
     audio.tick(g, player, effects, player, (id) => cues.push(id));
   }
+  expect(releases).toEqual([true, false]);
   expect(cues.filter((id) => id === 'note')).toHaveLength(2);
   expect(cues.filter((id) => id === 'flower')).toHaveLength(2);
 });

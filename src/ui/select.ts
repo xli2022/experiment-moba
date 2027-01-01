@@ -3,7 +3,7 @@ import { heroArt } from '../render/heroArt';
 import type { Gallery } from '../render/gallery';
 import { el, skillBar, skillTip, heroTip, tip } from './common';
 import { icon } from './icons';
-import { muted } from './sound';
+import { cue, muted, speak } from './sound';
 
 // Keep the parchment brief. Detailed numbers stay in the skill and passive tips.
 const story: Record<HeroId, string> = {
@@ -45,7 +45,11 @@ export function selectScreen(gallery: Gallery) {
  <div class="actions"><button data-do="rooms" class="outlined">${art('alliance')}Multiplayer</button>
  <button data-do="play" class="gold">${art('duel')}Play vs AI</button></div>
  </footer>`;
-  function choose(id: HeroId) {
+  function choose(id: HeroId, announce = true) {
+    if (announce) {
+      cue('select', 0.66);
+      speak(id, 'select');
+    }
     tip.hidden = true;
     gallery.select(id);
     root.dataset.current = id;
@@ -69,7 +73,7 @@ export function selectScreen(gallery: Gallery) {
       b.onmouseleave = b.onblur = () => (tip.hidden = true);
     }
   }
-  choose(gallery.selected);
+  choose(gallery.selected, false);
   for (const b of root.querySelectorAll<HTMLButtonElement>('[data-hero]'))
     b.onclick = () => choose(b.dataset.hero as HeroId);
   const rot = el('#rotate');

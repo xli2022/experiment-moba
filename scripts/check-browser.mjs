@@ -7,6 +7,8 @@ import { checkMobile } from './check-mobile.mjs';
 
 const { regions, sampleRate } = (await runnerImport(resolve('src/ui/soundBank.ts'))).module;
 const { abilities } = (await runnerImport(resolve('src/ui/combatSound.ts'))).module;
+const { voiceRegions, voiceRate } = (await runnerImport(resolve('src/ui/voiceBank.ts'))).module;
+const { lines } = (await runnerImport(resolve('src/ui/heroVoice.ts'))).module;
 
 // A local Nostr test relay handles only signaling. Game traffic still uses the
 // browser's actual RTCPeerConnection and Trystero data channels.
@@ -59,6 +61,24 @@ const snap = async (page, name) =>
   page.screenshot({ path: '.checks/' + name + '.jpg', quality: 90 });
 async function solo() {
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+  const music = (duration, resumed = false) =>
+    page.waitForFunction(
+      ({ duration, resumed }) => {
+        if (!duration) return window.loops.size === 0;
+        const [loop] = window.loops;
+        return (
+          window.loops.size === 1 &&
+          Math.abs(loop.duration - duration) < 0.1 &&
+          (resumed ? loop.offset > 0 : loop.offset === 0)
+        );
+      },
+      { duration, resumed },
+    );
+  const hear = (hero, event) =>
+    page.waitForFunction(
+      (offsets) => offsets.some((offset) => window.clips.includes(offset)),
+      lines[hero][event].map(([start]) => start / voiceRate),
+    );
   page.on('pageerror', (e) => errors.push(e.message));
   page.setDefaultTimeout(16000);
   try {
@@ -85,18 +105,20 @@ async function solo() {
       const intro = document.querySelector('#intro video');
       return intro?.videoWidth > 0 && !intro.paused && intro.currentTime > 0.25;
     });
-    await snap(page, 'intro');
-    await page.click('#introSound');
-    await page.waitForSelector('#intro', { state: 'detached' });
-    await page.waitForSelector('#loader', { state: 'hidden' });
-    assert.equal(await page.title(), 'Pridefall');
-    // Inspect the decoded production bank without playing spells in the lobby.
+    // Inspect the decoded production banks without playing spells in the lobby.
     await page.evaluate(() => {
       const start = AudioBufferSourceNode.prototype.start;
       window.clips = [];
+      window.loops = new Set();
       AudioBufferSourceNode.prototype.start = function (when, offset) {
-        window.bank = this.buffer;
-        window.clips.push(offset);
+        if (this.loop) {
+          const loop = { duration: this.buffer.duration, offset };
+          window.loops.add(loop);
+          this.addEventListener('ended', () => window.loops.delete(loop));
+        } else {
+          window.bank = this.buffer;
+          window.clips.push(offset);
+        }
         return start.apply(this, arguments);
       };
       window.stopListening = () => {
@@ -104,27 +126,40 @@ async function solo() {
         delete window.bank;
       };
     });
+    await snap(page, 'intro');
+    await page.click('#introSound');
+    await page.waitForSelector('#intro', { state: 'detached' });
+    await page.waitForSelector('#loader', { state: 'hidden' });
+    assert.equal(await page.title(), 'Pridefall');
+    await music(55.57);
     await page.click('[data-do=sound]');
+    await music(0);
     await page.click('[data-hero=lancelot]');
     assert.deepEqual(await page.evaluate(() => window.clips), [], 'mute blocks selection sound');
     await page.click('[data-do=sound]');
     await page.waitForFunction(() => window.clips.length > 0);
+    await music(55.57, true);
     const releases = Object.values(abilities)
       .flat()
       .map((id) => regions[id]);
-    const audible = await page.evaluate(
-      ({ releases, sampleRate }) => {
-        const samples = window.bank.getChannelData(0);
-        const scale = window.bank.sampleRate / sampleRate;
-        return releases.filter(([start, length]) =>
-          samples
-            .subarray(Math.round(start * scale), Math.round((start + length) * scale))
-            .some((v) => Math.abs(v) > 0.03),
-        ).length;
-      },
-      { releases, sampleRate },
-    );
-    assert.equal(audible, 20);
+    const audible = (clips, rate) =>
+      page.evaluate(
+        ({ releases, sampleRate }) => {
+          const samples = window.bank.getChannelData(0);
+          const scale = window.bank.sampleRate / sampleRate;
+          return releases.filter(([start, length]) =>
+            samples
+              .subarray(Math.round(start * scale), Math.round((start + length) * scale))
+              .some((v) => Math.abs(v) > 0.03),
+          ).length;
+        },
+        { releases: clips, sampleRate: rate },
+      );
+    assert.equal(await audible(releases, sampleRate), 20);
+    await page.keyboard.press('ArrowRight');
+    await hear('azura', 'select');
+    const voices = Object.values(voiceRegions).flatMap(Object.values);
+    assert.equal(await audible(voices, voiceRate), voices.length);
     await page.evaluate(() => {
       window.clips = [];
     });
@@ -169,6 +204,7 @@ async function solo() {
     for (const name of ['Lancelot', 'Azura', 'Masamune', 'Efrigid', 'Fee']) {
       const id = name.toLowerCase();
       await page.click('[data-hero=' + id + ']');
+      await hear(id, 'select');
       assert.equal(await page.locator('h1').textContent(), name);
       await page.waitForFunction(() =>
         [...document.querySelectorAll('.portrait img')].every((img) => img.naturalWidth > 0),
@@ -212,6 +248,7 @@ async function solo() {
     );
     await page.click('[data-do=play]');
     await page.waitForSelector('.hud');
+    await music(59.99);
     assert.equal(await page.locator('#objective strong').textContent(), 'Pridefall Kingdom');
     await snap(page, 'start');
     const team = await page
@@ -220,6 +257,7 @@ async function solo() {
     assert.deepEqual(new Set(team), new Set(portraits));
     await page.keyboard.press('p');
     await page.waitForSelector('.store');
+    await music(0);
     assert.equal(await page.locator('.shopTabs button').count(), 6);
     await page.keyboard.press('Tab');
     assert(await page.locator('.store .close:focus').count());
@@ -257,6 +295,7 @@ async function solo() {
     await page.click('[data-trade=sell]');
     await page.waitForSelector('[data-slot="0"]', { state: 'detached' });
     await page.keyboard.press('Escape');
+    await music(59.99, true);
     await page.click('[data-learn="1"]');
     await page.waitForSelector('.ranks .filled');
     assert.equal(await page.locator('[data-learn]:visible').count(), 0);
@@ -269,10 +308,12 @@ async function solo() {
     const map = await page.locator('#mini').boundingBox();
     assert(map);
     await page.mouse.click(map.x + map.width * 0.5, map.y + map.height * 0.5, { button: 'right' });
+    await hear('fee', 'move');
     const elapsed = await page.locator('#time').textContent();
     await page.waitForFunction((start) => {
       const seconds = (clock) => clock.split(':').reduce((n, v) => n * 60 + Number(v), 0);
-      return seconds(document.querySelector('#time').textContent) >= seconds(start) + 3;
+      // Leave the four-second gap between movement and the next spoken line.
+      return seconds(document.querySelector('#time').textContent) >= seconds(start) + 5;
     }, elapsed);
     await page.mouse.move(1080, 116);
     await page.keyboard.down('w');
@@ -287,7 +328,7 @@ async function solo() {
       (offset) => window.clips.includes(offset),
       regions.volley[0] / sampleRate,
     );
-    await page.evaluate(() => window.stopListening());
+    await hear('fee', 'cast');
     await page.keyboard.press('p');
     await page.waitForSelector('.store');
     await page.waitForSelector('[data-do=shopRecall]');
@@ -301,6 +342,9 @@ async function solo() {
     });
     await page.click('[data-do=leave]');
     await page.click('[data-do=exit]');
+    await music(55.57);
+    await page.evaluate(() => window.stopListening());
+    console.log('World 1 loops, pause, mute, hero voice bank and local movement passed');
     assert.equal(
       await page.locator('#intro').count(),
       0,

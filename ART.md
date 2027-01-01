@@ -14,11 +14,19 @@ Use case: stylized-concept. Paint an original 16:9 landscape background asset (2
 
 Use case: stylized-concept. Make a single clean cutout of a hand-painted, blank character info panel for a polished cartoon medieval fantasy tower defense game UI. Transparent PNG, SQUARE canvas, orthographic front view. No scene, no words or text, no logo, no symbols. The whole polished game prop fills the square canvas nearly to the edges leaving a small transparent margin. It is a nearly SQUARE upright wooden framed parchment board. An empty smooth warm pale ivory-gold sheet of parchment filling 88% of its surface with slightly irregular edges, little nicks and a few pale weathering marks only near edges. Leave the whole center from 12% to 88% both ways perfectly empty and very light cream. A chunky, narrow frame of warm chestnut timber with carved grain, bevelled corners, gold bands with brass domed rivets and dark espresso cartoon ink outlines fitted around it. Around the bottom corners just a few tiny lush green leaves and acorns. Across the very top edge, a completely blank BRIGHT RED cloth ribbon banner with a broad flat center and very short folded fishtail ends which should stick out a little bit at left and right. Banner is about 18% of total image height, slightly curved, edged in deep scarlet with thin bright orange highlights. This will be used as a text box later. No title, lettering, icons, gemstones, stars, markings, animals, people, numbers, no UI mockup. High production quality, cheerful and punchy, saturated colors, rich painterly cartoon 3D shading and bold outlines, readable forms, light source top left. Isolate on fully transparent background.
 
+## Music and hero voices
+
+Athena's World 1 [map music](assets/audio/world1-map.mp3) loops during hero selection and in multiplayer rooms. The [battle music](assets/audio/world1-battle.mp3) plays during matches. The game decodes only the current theme and keeps its position through mute, tab switches and solo pauses.
+
+The [hero voice bank](assets/audio/hero-voices.mp3) holds 53 recordings. [Voice cues](src/ui/heroVoice.ts) rotate through each hero's lines for selection, movement, spell releases, kills, deaths and respawns. Combat speech follows the local hero. The game spaces out repeated movement and cast responses.
+
+To rebuild these three files and the [voice offsets](src/ui/voiceBank.ts), run `node scripts/import-athena-audio.mjs <path-to-athena>` from this project with FFmpeg on your path. The [importer](scripts/import-athena-audio.mjs) reads `client/Assets/World1/Music` and the five heroes' `Sounds/AudioClips/VO` folders. Azura's death prefab references two more clips in `client/Assets/Unused/Audio`. The regular build needs only the files in this repository.
+
 ## Sound effects
 
 The Sound plugin generated a sequence of isolated fantasy combat effects. [The mono source](assets/audio/foley.flac) contains the recorded transients, including feathers, a hawk call, water, blades and rubble. [The sound design script](scripts/build-sounds.mjs) trims and layers them with original filtered noise, resonance, pitch sweeps and short reflections. Run `node scripts/build-sounds.mjs` with FFmpeg installed to update [the MP3 bank](assets/audio/battle.mp3) and [its sample offsets](src/ui/soundBank.ts). The regular game build uses the committed bank directly.
 
-[Combat sounds](src/ui/combatSound.ts) follow the same events as the spell effects. Recasts, pulses and landings have separate triggers. [The mixer](src/ui/sound.ts) uses one decoded buffer, stereo panning, a 16-voice limit and compression. Mute clears scheduled sounds.
+[Combat sounds](src/ui/combatSound.ts) follow the same events as the spell effects. Recasts, pulses and landings have separate triggers. [The mixer](src/ui/sound.ts) pans and limits combat effects to 16 simultaneous sounds, with separate channels for speech and music. All three share the compressor and mute control.
 
 ## Battlefield models
 

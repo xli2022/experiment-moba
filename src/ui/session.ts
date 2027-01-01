@@ -21,7 +21,7 @@ import {
   controls,
 } from './common';
 import { icon } from './icons';
-import { cue, muted, playCombat, stopSounds } from './sound';
+import { cue, muted, pauseMatchAudio, playCombat, setMusic, speak } from './sound';
 import { CombatSound } from './combatSound';
 
 const clock = (tick: number) =>
@@ -397,6 +397,7 @@ export class Session {
 
   private resume() {
     this.state = 'playing';
+    if (this.solo) pauseMatchAudio(false);
     this.store = undefined;
     dismiss();
     this.prev = performance.now();
@@ -404,7 +405,7 @@ export class Session {
   }
   private menu() {
     this.stopInput();
-    if (this.solo) stopSounds();
+    if (this.solo) pauseMatchAudio(true);
     this.state = 'menu';
     dialog(
       `<div class="overline">${mapName}</div><h2>${this.solo ? 'Paused' : 'Match menu'}</h2><p>${this.solo ? instructions : 'The online match keeps running.'}</p>
@@ -495,7 +496,7 @@ export class Session {
 
   private shop() {
     this.stopInput();
-    if (this.solo) stopSounds();
+    if (this.solo) pauseMatchAudio(true);
     this.state = 'shop';
     this.store = new Shop(
       this.hero,
@@ -744,7 +745,7 @@ export class Session {
     this.worker?.terminate();
     const g = this.g,
       p = this.hero;
-    stopSounds();
+    setMusic();
     el('#notice').hidden = true;
     const win = g.winner === p.team;
     const outcome = this.match.error ? 'interrupted' : win ? 'victory' : 'defeat';
@@ -789,8 +790,10 @@ export class Session {
       }
       this.events();
       const { events, center } = this.view.sync();
-      if (!muted && !document.hidden)
-        this.audio.tick(this.g, this.hero, events, center, playCombat);
+      if (!muted && !document.hidden) {
+        const line = this.audio.tick(this.g, this.hero, events, center, playCombat);
+        if (line) speak(this.hero.hero, line);
+      }
       this.accumulator -= STEP;
       changed = true;
       if (this.g.winner !== -1) break;
@@ -807,7 +810,7 @@ export class Session {
   }
 
   destroy() {
-    stopSounds();
+    setMusic();
     this.worker?.terminate();
     this.abort.abort();
     this.view.clear();

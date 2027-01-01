@@ -12,7 +12,7 @@ import { loadHeroes } from './render/actors';
 import { selectScreen } from './ui/select';
 import { playIntro } from './ui/intro';
 import { el, modal, controls, dismiss, fullscreen } from './ui/common';
-import { cue, muted, toggleSound, unlock, stopSounds } from './ui/sound';
+import { cue, muted, toggleSound, unlock, setMusic, soundVisibilityChanged } from './ui/sound';
 import { icon } from './ui/icons';
 import { Session } from './ui/session';
 import type { BattleView } from './render/battle';
@@ -24,9 +24,7 @@ import type { Lockstep } from './net/lockstep';
 async function init() {
   document.addEventListener('pointerdown', unlock, { capture: true });
   document.addEventListener('keydown', unlock, { capture: true });
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopSounds();
-  });
+  document.addEventListener('visibilitychange', soundVisibilityChanged);
   const intro = playIntro();
   const renderer = new T.WebGLRenderer({
     canvas: el<HTMLCanvasElement>('#view'),
@@ -48,11 +46,12 @@ async function init() {
   await intro;
   const gallery = new Gallery(renderer, compact);
   const choose = selectScreen(gallery);
+  setMusic('map');
   let session: Session | undefined;
   let view: BattleView | undefined;
   const lobby = new Lobby(play);
   function play(match: Lockstep) {
-    stopSounds();
+    setMusic('battle');
     dismiss();
     el('#notice').hidden = true;
     el('#selection').hidden = true;
@@ -66,7 +65,10 @@ async function init() {
     session = undefined;
     lobby.close();
     if (replay) play(soloMatch(replay));
-    else el('#selection').hidden = false;
+    else {
+      el('#selection').hidden = false;
+      setMusic('map');
+    }
   }
   window.addEventListener('pagehide', () => lobby.close());
   // Supersample small 1x displays, especially fine weapons and gold inlays.
@@ -101,10 +103,8 @@ async function init() {
   el('#loader').hidden = true;
   document.addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest('button');
-    if (b && b.dataset.do !== 'sound' && b.dataset.skill === undefined) {
-      if (b.dataset.hero) cue('select', 0.66);
-      else cue('click', 0.39);
-    }
+    if (b && b.dataset.do !== 'sound' && b.dataset.skill === undefined && !b.dataset.hero)
+      cue('click', 0.39);
     const action = e.target === modal ? 'close' : b?.dataset.do;
     if (!action) return;
     if (session && action !== 'sound' && action !== 'fullscreen') {
@@ -145,7 +145,6 @@ async function init() {
       choose(
         heroIds[(heroIds.indexOf(gallery.selected) + direction + heroIds.length) % heroIds.length],
       );
-      cue('select', 0.66);
     }
   });
 }

@@ -3,6 +3,7 @@ import type { Game, Unit } from '../game/game';
 import { heroes, type HeroId } from '../game/heroes';
 import { clamp, near, type Point } from '../game/map';
 import type { regions } from './soundBank';
+import type { VoiceCue } from './heroVoice';
 import type { Animation } from '../render/impacts';
 
 export type SoundId = keyof typeof regions;
@@ -46,8 +47,22 @@ export class CombatSound {
   private danger = false;
   private recalling = false;
   private lastImpact = -10;
+  private moving = false;
+  private nextLine = 0;
+  private nextMove = 0;
+  private nextCast = 0;
 
   tick(g: Game, player: Unit, events: readonly Animation[], center: Point, play: PlaySound) {
+    // Acknowledge a new route or key press once, ignoring displacement by other units.
+    const moving = !!(
+      player.alive &&
+      (player.path.length || player.walk.x || player.walk.z) &&
+      (player.vx || player.vz)
+    );
+    const quiet = g.tick >= this.nextLine;
+    let line: VoiceCue | undefined;
+    if (moving && !this.moving && quiet && g.tick >= this.nextMove) line = 'move';
+    this.moving = moving;
     const emit = (
       id: SoundId,
       where: Point,
@@ -80,7 +95,7 @@ export class CombatSound {
       if (e.start !== g.tick) continue;
       const mine = e.from === player.id,
         incoming = e.to === player.id;
-      const voice = mine ? 1 : e.ally ? 0.37 : 0.61;
+      const gain = mine ? 1 : e.ally ? 0.37 : 0.61;
       const pitch = 1 + 0.035 * Math.sin(g.tick * 2.37 + e.from * 6.34);
       if (e.kind === 'cast' && e.hero) {
         const at =
@@ -88,6 +103,14 @@ export class CombatSound {
             ? e.b
             : e.a;
         const id = release(g, e, e.hero);
+        // Ultimates can interrupt routine lines. Echoes and recasts keep their effects.
+        if (
+          mine &&
+          player.alive &&
+          e.primaryCast &&
+          (e.value === 3 || (quiet && g.tick >= this.nextCast))
+        )
+          line = 'cast';
         // Follow the horizontal component of the actual flight. Limit the
         // stereo movement of global shots to the first part of their path.
         const speed = heroes[e.hero].skills[e.value].projectile;
@@ -100,9 +123,9 @@ export class CombatSound {
           const x = e.a.x + (dx * seconds * speed) / distance;
           travel = { seconds, pan: clamp((x - center.x) / 1500, 0.78) };
         }
-        emit(id, at, voice, mine, pitch, travel);
+        emit(id, at, gain, mine, pitch, travel);
       } else if (e.kind === 'attack') {
-        if (e.hero) emit(e.flurry ? 'flurry' : attacks[e.hero], e.a, voice * 0.63, mine, pitch);
+        if (e.hero) emit(e.flurry ? 'flurry' : attacks[e.hero], e.a, gain * 0.63, mine, pitch);
         else if (e.source === 'tower' && g.hasVision(player.team, e.a))
           emit('tower', e.a, incoming ? 0.59 : 0.3, false, pitch);
       } else if (e.kind === 'hit' && (incoming || mine) && g.tick - this.lastImpact >= 2) {
@@ -116,13 +139,18 @@ export class CombatSound {
               : 'hit';
         emit(id, e.b, 0.24 + Math.min(0.39, e.value / 580), true, pitch);
       } else if (e.kind === 'heal' && incoming && e.value > 40) emit('restore', e.b, 0.37, true);
-      else if (e.kind === 'smite') emit('smite', e.b, voice, mine);
+      else if (e.kind === 'smite') emit('smite', e.b, gain, mine);
       else if (e.kind === 'fall') {
-        if (e.victim === 'hero' && (mine || incoming)) play(incoming ? 'death' : 'kill', 1, 0, 1);
-        else if (e.victim === 'tower' || e.victim === 'core' || e.victim === 'inhibitor')
+        if (e.victim === 'hero' && (mine || incoming)) {
+          play(incoming ? 'death' : 'kill', 1, 0, 1);
+          if (incoming) line = 'death';
+          else if (player.alive && quiet) line = 'kill';
+        } else if (e.victim === 'tower' || e.victim === 'core' || e.victim === 'inhibitor')
           emit('sunder', e.b, 0.9, mine);
-      } else if (mine && (e.kind === 'spawn' || e.kind === 'recall'))
+      } else if (mine && (e.kind === 'spawn' || e.kind === 'recall')) {
         play(e.kind === 'spawn' ? 'summon' : 'arrive', 0.78, 0, 1);
+        if (e.kind === 'spawn') line = 'select';
+      }
     }
     // Judgment pulses are separate damage ticks. Cancelling stops the next sweep.
     for (const e of g.effects) {
@@ -137,5 +165,9 @@ export class CombatSound {
     if (player.recall && (!this.recalling || player.recall % HZ === 0))
       play('recall', 0.42, 0, 1.42 - (0.55 * player.recall) / player.recallDuration);
     this.recalling = player.recall > 0;
+    if (line) this.nextLine = g.tick + 4 * HZ;
+    if (line === 'move') this.nextMove = g.tick + 24 * HZ;
+    if (line === 'cast') this.nextCast = g.tick + 14 * HZ;
+    return line;
   }
 }

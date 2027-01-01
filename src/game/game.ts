@@ -126,6 +126,7 @@ export interface Effect {
   dmgType?: DamageType;
   crit?: boolean;
   landing?: boolean;
+  primaryCast?: boolean; // First release of a spell, excluding echoes, recasts and passive effects.
 }
 
 const pos = (p: Point) => pt(p.x, p.z);
@@ -1331,7 +1332,7 @@ export class Game implements BotHost {
     if (next) this.cast(u, next.index, next);
   }
 
-  private resolve(u: Unit, c: Cast) {
+  private resolve(u: Unit, c: Cast, isEcho = false) {
     const { index, a, b, targetId } = c;
     const rank = Math.max(1, u.ranks[index]);
     const r = rank - 1;
@@ -1344,7 +1345,7 @@ export class Game implements BotHost {
       if (u.hero === 'lancelot') u.cooldowns[3] = 5 * HZ;
       return;
     }
-    this.effect('cast', u, u, index, a, target ?? b);
+    this.effect('cast', u, u, index, a, target ?? b).primaryCast = !isEcho;
 
     // ================= FEE (ASHE) =================
     if (u.hero === 'fee') {
@@ -3535,7 +3536,7 @@ export class Game implements BotHost {
     this.echoes = this.echoes.filter((e) => {
       if (e.at > this.tick) return true;
       const u = this.get(e.unitId);
-      if (u?.alive && u.stun === 0 && u.stasis === 0) this.resolve(u, e.cast);
+      if (u?.alive && u.stun === 0 && u.stasis === 0) this.resolve(u, e.cast, true);
       return false;
     });
 

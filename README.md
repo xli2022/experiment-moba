@@ -45,6 +45,8 @@ The workflow reads the site prefix from GitHub Pages. Local builds and previews 
 
 The five-second [opening video](assets/intro.mp4) plays once per page load while the heroes load. Use **Skip** or **Esc** to go straight to selection. If the browser blocks autoplay with sound, the video starts muted. You can enable its audio in the bottom corner.
 
+After your first click, tap or key press, [World 1 music](ART.md#music-and-hero-voices) plays in hero selection and switches to the battle theme during matches. Choosing a hero plays one of their voice lines. The speaker button mutes music, voices and effects together.
+
 1. Choose a portrait. Drag the hero to rotate the model. Hover over, focus or tap a skill icon to read its description. **Play vs AI** starts one human and nine bots.
 2. Press **P** at the Fountain and spend your 500 starting gold on your recommended starter item and Health Potions. Click **+** above a skill (or `Shift + Q/W/E/R`) to learn it. Your ultimate unlocks at level 6 (upgradable at 11 and 16).
 3. Minion waves spawn at 0:30 (3 Melee + 3 Caster, plus Siege minions every 3rd wave). Stay behind your wave. When an enemy minion’s health bar turns gold, one basic hit finishes it for gold; nearby allies within 1,500 units share 130.4% experience.
