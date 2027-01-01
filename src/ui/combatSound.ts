@@ -70,10 +70,16 @@ export class CombatSound {
   private nextMove = 0;
   private nextCast = 0;
 
-  tick(g: Game, player: Unit, events: readonly Animation[], center: Point, play: PlaySound) {
+  tick(
+    g: Game,
+    player: Unit | undefined,
+    events: readonly Animation[],
+    center: Point,
+    play: PlaySound,
+  ) {
     // Acknowledge a new route or key press once, ignoring displacement by other units.
     const moving = !!(
-      player.alive &&
+      player?.alive &&
       (player.path.length || player.walk.x || player.walk.z) &&
       (player.vx || player.vz)
     );
@@ -98,7 +104,8 @@ export class CombatSound {
     // Windup is intentionally short and quiet. The real release only plays if
     // the cast succeeds. No wall-clock timers survive an interrupt or pause.
     for (const u of g.heroes) {
-      if (u.attackAt !== g.tick || u.casting?.index !== 3 || !g.visible(player.team, u)) continue;
+      if (u.attackAt !== g.tick || u.casting?.index !== 3 || (player && !g.visible(player.team, u)))
+        continue;
       const id =
         u.hero === 'lancelot' || u.hero === 'leif'
           ? 'charge'
@@ -111,9 +118,9 @@ export class CombatSound {
     }
     for (const e of events) {
       if (e.start !== g.tick) continue;
-      const mine = e.from === player.id,
-        incoming = e.to === player.id;
-      const gain = mine ? 1 : e.ally ? 0.37 : 0.61;
+      const mine = e.from === player?.id,
+        incoming = e.to === player?.id;
+      const gain = !player ? 0.48 : mine ? 1 : e.ally ? 0.37 : 0.61;
       const pitch = 1 + 0.035 * Math.sin(g.tick * 2.37 + e.from * 6.34);
       if (e.kind === 'cast' && e.hero) {
         const at =
@@ -125,7 +132,7 @@ export class CombatSound {
         // Ultimates can interrupt routine lines. Echoes and recasts keep their effects.
         if (
           mine &&
-          player.alive &&
+          player?.alive &&
           e.primaryCast &&
           (e.value === 3 || (quiet && g.tick >= this.nextCast))
         )
@@ -145,7 +152,7 @@ export class CombatSound {
         emit(id, at, gain, mine, pitch, travel);
       } else if (e.kind === 'attack') {
         if (e.hero) emit(e.flurry ? 'flurry' : attacks[e.hero], e.a, gain * 0.63, mine, pitch);
-        else if (e.source === 'tower' && g.hasVision(player.team, e.a))
+        else if (e.source === 'tower' && (!player || g.hasVision(player.team, e.a)))
           emit('tower', e.a, incoming ? 0.59 : 0.3, false, pitch);
       } else if (e.kind === 'hit' && (incoming || mine) && g.tick - this.lastImpact >= 2) {
         this.lastImpact = g.tick;
@@ -163,7 +170,7 @@ export class CombatSound {
         if (e.victim === 'hero' && (mine || incoming)) {
           play(incoming ? 'death' : 'kill', 1, 0, 1);
           if (incoming) line = 'death';
-          else if (player.alive && quiet) line = 'kill';
+          else if (player?.alive && quiet) line = 'kill';
         } else if (e.victim === 'tower' || e.victim === 'core' || e.victim === 'inhibitor')
           emit('sunder', e.b, 0.9, mine);
       } else if (mine && (e.kind === 'spawn' || e.kind === 'recall')) {
@@ -175,9 +182,10 @@ export class CombatSound {
     for (const e of g.effects) {
       if (e.kind !== 'spin') continue;
       const u = g.get(e.from);
-      if (u && g.visible(player.team, u))
+      if (u && (!player || g.visible(player.team, u)))
         emit('spin', u, u === player ? 0.6 : 0.29, u === player, 1 + 0.07 * Math.sin(g.tick));
     }
+    if (!player) return;
     const danger = g.towers.some((t) => t.targeting(player));
     if (danger && !this.danger) play('alarm', 0.83, 0, 1);
     this.danger = danger;

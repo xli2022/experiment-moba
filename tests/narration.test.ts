@@ -1,0 +1,555 @@
+import { expect, it, vi } from 'vitest';
+import { HZ, lineup } from '../src/game/commands';
+import { type Effect, Game } from '../src/game/game';
+import { heroes } from '../src/game/heroes';
+import { pt } from '../src/game/map';
+import { capture } from '../src/render/impacts';
+import { CombatSound, type SoundId } from '../src/ui/combatSound';
+import { commentary, original, plays, analyst, recording } from '../src/ui/commentaryBank';
+import { isAnalyst, secondsFor } from '../src/ui/spoken';
+import { live } from '../src/ui/liveBank';
+import { FightPacing } from '../src/ui/commentaryPacing';
+import { Narrator, observationGame } from '../src/ui/narration';
+
+function event(kind: Effect['kind'], from: number, to: number, value = 0): Effect {
+  return { kind, from, to, value, a: pt(100, 200), b: pt(300, 400) };
+}
+
+it('watches two intact bot teams without taking a seat or changing simulation state', () => {
+  // This rotation reaches both the first minion clash and an early mid-lane fight.
+  // In other rotations a fight can take priority and preempt the minion call.
+  const random = vi.spyOn(Math, 'random').mockReturnValueOnce(0.2).mockReturnValueOnce(0.4);
+  const g = observationGame();
+  random.mockRestore();
+  const roster = lineup();
+  for (const start of [0, 5]) {
+    const team = g.heroes.slice(start, start + 5);
+    expect(team.every((u) => u.bot && u.name === heroes[u.hero].name)).toBe(true);
+    expect(team.map((u) => u.hero).sort()).toEqual(
+      roster
+        .slice(start, start + 5)
+        .map((u) => u.hero)
+        .sort(),
+    );
+  }
+  const other = new Game(g.heroes.map(({ name, hero, bot }) => ({ name, hero, bot })));
+  const narrator = new Narrator(g);
+  const calls = [narrator.current];
+  expect(narrator.current.text).toContain('Blue versus Red');
+  for (let tick = 0; tick < 65 * HZ; tick++) {
+    const frame = { tick, orders: [], leavers: [] };
+    g.step(frame);
+    other.step(frame);
+    const line = narrator.tick();
+    if (line) calls.push(line);
+  }
+  expect(g.checksum()).toBe(other.checksum());
+  expect(calls.map((line) => line.title)).toEqual(
+    expect.arrayContaining(['Opening', 'Bottom lane', 'First wave', 'First clash']),
+  );
+  expect(calls[1].cue in analyst).toBe(true);
+  expect(calls.find((line) => line.title === 'Top lane')?.detail).toMatch(/Blue’s .* vs. Red’s /);
+  for (let i = 1; i < calls.length; i++) {
+    const prev = calls[i - 1];
+    const line = calls[i];
+    const gap = (line.tick - prev.tick) / HZ - secondsFor(prev);
+    if (line.interrupt) {
+      expect(gap).toBeLessThan(0);
+      expect(isAnalyst(line)).not.toBe(isAnalyst(prev));
+    } else {
+      expect(gap).toBeGreaterThanOrEqual(0);
+      expect(gap).toBeLessThan(0.35);
+    }
+    if (line.speech) {
+      const [part] = line.speech.parts;
+      const take = Object.values(live).find(([start]) => start === part.start);
+      expect(take?.[3]).toBe(line.text);
+    } else {
+      expect(line.text).toBe(commentary[line.cue][2]);
+    }
+  }
+  expect(calls.every((line) => line.focus && !line.text.includes('undefined'))).toBe(true);
+});
+
+it('calls the actual fight location, gives kills priority and distinguishes mirror picks', () => {
+  const g = new Game();
+  const narrator = new Narrator(g);
+  const [a, b] = [g.heroes[0], g.heroes[5]];
+  b.hero = a.hero;
+  Object.assign(b, { x: 0, z: 0, hp: 42 });
+  g.tick = 71 * HZ;
+  g.effects = [event('hit', a.id, b.id, 105)];
+  const warning = narrator.tick();
+  expect(warning?.title).toBe('In danger');
+  expect(warning?.detail).toContain('Red’s Fee · 42 HP in mid lane');
+  expect(warning?.text).not.toMatch(/42|damage/);
+  g.tick++;
+  g.effects = [event('fall', a.id, b.id), { ...event('cast', a.id, a.id, 3), primaryCast: true }];
+  expect(narrator.tick()).toBeUndefined();
+  g.tick += 3 * HZ;
+  g.effects = [];
+  const first = narrator.tick();
+  expect(first?.title).toBe('First blood');
+  expect(first?.detail).toMatch(/Blue’s Fee.*Red’s Fee/);
+  expect(first?.text).toBe('Blue’s Fee draws first blood!');
+  expect(narrator.focus).toEqual(pt(300, 400));
+  expect(narrator.tick()).toBeUndefined();
+  g.tick += 6 * HZ;
+  a.spree = 2;
+  g.effects = [event('fall', a.id, 6)];
+  expect(narrator.tick()?.title).toBe('Multi-kill');
+  g.tick += 12 * HZ;
+  a.spree = 3;
+  g.effects = [event('fall', a.id, 7)];
+  expect(narrator.tick()?.title).toBe('Kill streak');
+  g.tick += 7 * HZ;
+  a.spree = 0;
+  g.effects = [event('fall', 8, a.id)];
+  expect(narrator.tick()).toMatchObject({
+    title: 'Shutdown',
+    detail: expect.stringContaining('+300 gold'),
+  });
+});
+
+it('matches each new hero’s ability calls to their own spells', () => {
+  for (const seat of [5, 6, 7, 8, 9]) {
+    for (const [index, suffix] of ['Q', 'W', 'E', 'Ult'].entries()) {
+      const g = new Game();
+      const narrator = new Narrator(g);
+      const caster = g.heroes[seat];
+      const hero = heroes[caster.hero];
+      Object.assign(caster, pt(0, 0));
+      Object.assign(g.heroes[0], pt(0, 0));
+      g.tick = 70 * HZ;
+      g.effects = [{ ...event('cast', seat, seat, index), primaryCast: true }];
+      const line = narrator.tick();
+      expect(line?.cue).toBe(caster.hero + suffix);
+      expect(line?.detail).toBe(`Red’s ${hero.name} · ${hero.skills[index].name}`);
+    }
+  }
+});
+
+it('ignores echoes, expires old calls and never queues a victory behind another event', () => {
+  const g = new Game();
+  const narrator = new Narrator(g);
+  g.tick = 70 * HZ;
+  const cast = event('cast', 0, 0, 3);
+  g.effects = [cast];
+  expect(narrator.tick()?.title).not.toBe('Ultimate');
+  g.tick += 5 * HZ;
+  cast.primaryCast = true;
+  expect(narrator.tick()?.detail).toContain(heroes[g.heroes[0].hero].skills[3].name);
+  g.tick++;
+  g.effects = [event('fall', 0, 5)];
+  expect(narrator.tick()).toBeUndefined();
+  g.tick += 5 * HZ;
+  g.effects = [];
+  expect(narrator.tick()?.title).not.toBe('First blood');
+  g.tick += 5 * HZ;
+  g.effects = [event('objective', 5, 9999, 5)];
+  expect(narrator.tick()?.text).toContain('Red slays Baron');
+  g.tick++;
+  g.winner = 0;
+  expect(narrator.tick()?.text).toMatch(/Red Nexus falls.*Blue wins/);
+  expect(narrator.focus).toBe(g.cores[1]);
+  expect(narrator.tick()).toBeUndefined();
+});
+
+it('keeps whole recorded phrases aligned with their captions and leaves room for the payoff', () => {
+  const captions = Object.values(commentary).map(([, , text]) => text);
+  expect(new Set(captions).size).toBe(captions.length);
+  for (const bank of [original, plays, analyst]) {
+    let end = 0;
+    for (const [start, duration, words] of Object.values(bank)) {
+      expect(start).toBeGreaterThanOrEqual(end);
+      expect(words).toMatch(/[.!?]$/);
+      expect(duration).toBeGreaterThan(0.7);
+      end = start + duration;
+    }
+  }
+  const g = new Game();
+  const n = new Narrator(g);
+  g.tick = 70 * HZ;
+  g.effects = [event('fall', 0, 5)];
+  const opening = n.tick()!;
+  g.tick += HZ;
+  g.effects = [event('fall', 6, 0)];
+  expect(n.tick()).toBeUndefined();
+  g.effects = [];
+  g.tick = opening.tick + Math.floor(secondsFor(opening) * HZ);
+  expect(n.tick()).toBeUndefined();
+  g.tick += HZ;
+  expect(n.tick()).toMatchObject({ title: 'Trade', cue: 'tradedRed' });
+});
+
+it('holds the camera on a collapsing Nexus without starting a last-second warning', () => {
+  const g = new Game();
+  const n = new Narrator(g);
+  g.tick = 800 * HZ;
+  const core = g.cores[0];
+  core.hp = 70;
+  core.lastHit = g.tick;
+  g.effects = [event('hit', 6, core.id, 200)];
+  expect(n.tick()).toBeUndefined();
+  expect(n.focus).toBe(core);
+  g.tick++;
+  g.winner = 1;
+  expect(n.tick()?.cue).toBe('victoryRed');
+});
+
+it('resumes the call if the Nexus survives the finishing push', () => {
+  const g = new Game();
+  const n = new Narrator(g);
+  const core = g.cores[1];
+  core.hp = 650;
+  g.tick = core.lastHit = 1200 * HZ;
+  expect(n.tick()).toBeUndefined();
+  g.tick += 1.2 * HZ;
+  core.lastHit = g.tick;
+  const call = n.tick();
+  expect(call?.title).toBe('Base defense');
+  expect(call?.focus).toBe(core);
+  g.tick++;
+  g.winner = 0;
+  expect(n.tick()?.cue).toBe('victoryBlue');
+});
+
+it('only calls an escape when the threatened hero survives and breaks contact', () => {
+  const g = new Game();
+  const n = new Narrator(g);
+  const v = g.heroes[5];
+  Object.assign(v, { x: 0, z: 0, hp: 50 });
+  Object.assign(g.heroes[0], { x: 200, z: 0 });
+  g.tick = 70 * HZ;
+  v.lastHit = g.tick;
+  g.effects = [event('hit', 0, 5, 90)];
+  expect(n.tick()?.title).toBe('In danger');
+  g.effects = [];
+  g.tick += 3 * HZ;
+  const blocked = n.tick();
+  expect(blocked?.title).not.toBe('Escape');
+  const second = new Narrator(g);
+  g.effects = [event('hit', 0, 5, 90)];
+  expect(second.tick()?.title).toBe('In danger');
+  g.heroes[0].x = 2200;
+  g.effects = [];
+  g.tick += 3 * HZ;
+  expect(second.tick()?.title).toBe('Escape');
+});
+
+it('distinguishes a low-health reversal from a trade elsewhere on the map', () => {
+  const g = new Game();
+  const n = new Narrator(g);
+  g.tick = 80 * HZ;
+  g.effects = [event('fall', 1, 5)];
+  n.tick();
+  g.tick += 5 * HZ;
+  g.effects = [{ ...event('fall', 7, 4), b: pt(3400, 1000) }];
+  expect(n.tick()?.title).toBe('Takedown');
+  g.tick += 11 * HZ;
+  g.heroes[0].hp = 10;
+  g.heroes[0].damageLog[6] = g.tick - 1;
+  g.effects = [event('fall', 0, 6)];
+  expect(n.tick()).toMatchObject({ title: 'Turnaround', cue: 'reversalBlue' });
+});
+
+it('reports a triple after a double and rotates repeated takedown calls in a mirror matchup', () => {
+  const g = new Game();
+  g.heroes[5].hero = g.heroes[0].hero;
+  const n = new Narrator(g);
+  const calls = [];
+  g.tick = 80 * HZ;
+  for (const v of [5, 6, 7]) {
+    g.effects = [event('fall', 0, v)];
+    calls.push(n.tick()?.cue);
+    g.tick += 5 * HZ;
+  }
+  expect(calls).toEqual(['firstBlue', 'double', 'triple']);
+  const takes = new Set();
+  for (let i = 0; i < 4; i++) {
+    g.tick += 20 * HZ;
+    g.effects = [event('fall', 0, 5)];
+    const line = n.tick()!;
+    expect(line.title).toBe('Takedown');
+    if (i === 0) expect(line.text).toBe('Blue’s Fee beats Red’s Fee!');
+    else expect(line.text).not.toContain('Fee');
+    takes.add(line.cue);
+  }
+  expect(takes.size).toBe(4);
+});
+
+it('follows first blood with the bonus and remembers the rematch between those two heroes', () => {
+  const g = new Game();
+  const n = new Narrator(g);
+  g.tick = 80 * HZ;
+  g.effects = [event('fall', 0, 6)];
+  expect(n.tick()?.cue).toBe('firstBlue');
+  g.tick += 7 * HZ;
+  g.effects = [];
+  expect(n.tick()?.cue).toBe('bonus');
+  g.tick += 25 * HZ;
+  g.effects = [event('fall', 6, 0)];
+  expect(n.tick()).toMatchObject({
+    title: 'Rematch',
+    detail: 'Red’s Leif takes down Blue’s Fee',
+  });
+});
+
+it('varies execution calls and avoids repeating them during a rapid collapse', () => {
+  const g = new Game();
+  const n = new Narrator(g);
+  g.tick = 120 * HZ;
+  const calls = [];
+  for (const victim of [5, 6, 7, 8, 9]) {
+    g.effects = [event('fall', g.towers[0].id, victim)];
+    const line = n.tick();
+    calls.push(line?.title === 'Execution' ? line.cue : undefined);
+    g.tick += 7 * HZ;
+  }
+  expect(calls).toEqual(['execTower', undefined, 'execution', undefined, 'denial']);
+});
+
+it('uses a quiet moment to explain when the gold and kill leads disagree', () => {
+  const g = new Game();
+  const n = new Narrator(g);
+  g.heroes[0].kills = 4;
+  g.heroes[5].earned += 800;
+  g.tick = 120 * HZ;
+  expect(n.tick()).toMatchObject({ cue: 'oddRed', detail: 'Red +800 gold' });
+  g.tick += 90 * HZ;
+  g.heroes[0].earned += 1700;
+  expect(n.tick()).toMatchObject({ cue: 'flipBlue', detail: 'Blue +900 gold' });
+});
+
+it('keeps both voices on air during a lull without waiting for a new effect', () => {
+  const g = new Game();
+  const n = new Narrator(g);
+  const lines = [n.current];
+  for (g.tick = 1; g.tick < 150 * HZ; g.tick++) {
+    const line = n.tick();
+    if (line) lines.push(line);
+  }
+  const analysis = lines.filter((l) => recording(l.cue) === 'analyst');
+  expect(analysis.length).toBeGreaterThan(8);
+  expect(lines.length - analysis.length).toBeGreaterThan(8);
+  const spoken = lines.reduce((seconds, line) => seconds + secondsFor(line), 0);
+  expect(spoken).toBeGreaterThan(150 * 0.9);
+  for (let i = 1; i < lines.length; i++) {
+    const previous = lines[i - 1];
+    expect((lines[i].tick - previous.tick) / HZ - commentary[previous.cue][1]).toBeLessThan(0.35);
+    expect(lines[i].cue).not.toBe(previous.cue);
+  }
+});
+
+it('lets a live takedown take the next turn ahead of analysis and drops stale warnings', () => {
+  const g = new Game();
+  const n = new Narrator(g);
+  const start = 100 * HZ;
+  g.tick = start;
+  g.effects = [event('fall', 0, 5)];
+  const first = n.tick()!;
+  g.tick += HZ;
+  g.heroes[6].hp = 5;
+  g.effects = [event('hit', 1, 6, 200)];
+  expect(n.tick()).toBeUndefined();
+  g.tick += Math.floor(HZ / 2);
+  g.effects = [event('fall', 1, 6)];
+  expect(n.tick()).toBeUndefined();
+  g.effects = [];
+  g.tick = start + Math.ceil((secondsFor(first) + 0.15) * HZ);
+  expect(n.tick()?.title).toBe('Takedown');
+});
+
+it('drops an interruption that has gone stale but keeps the result', () => {
+  const g = new Game();
+  const n = new Narrator(g);
+  g.tick = 100 * HZ;
+  n.current = { ...n.current, tick: g.tick, cue: 'sustain', text: commentary.sustain[2] };
+  g.tick++;
+  g.effects = [event('fall', 5, 0)];
+  expect(n.tick()).toBeUndefined();
+  g.effects = [];
+  g.tick += 4 * HZ;
+  expect(n.tick()).toBeUndefined();
+  g.tick = n.current.tick + Math.ceil((commentary.sustain[1] + 0.08) * HZ);
+  expect(n.tick()?.cue).toBe('firstRed');
+});
+
+it.each(['duel', 'team fight', 'Nexus siege', 'repeated push'])(
+  'keeps a two-minute %s fresh and continuous',
+  (kind) => {
+    const g = new Game();
+    const n = new Narrator(g);
+    const core = g.cores[1];
+    const push = kind === 'Nexus siege' || kind === 'repeated push';
+    const here = kind === 'duel' ? [g.heroes[0], g.heroes[5]] : g.heroes;
+    for (const h of here) {
+      const focus = push ? core : pt(0, 0);
+      Object.assign(h, { x: focus.x, z: focus.z, level: 12, gold: 50 });
+      h.ranks[3] = 1;
+    }
+    const calls = [];
+    for (let i = 0; i < 120 * HZ; i++) {
+      g.tick = 1200 * HZ + i;
+      if (push) {
+        // The defenders buy nine seconds every time they clear a wave.
+        if (kind === 'repeated push' && i % (24 * HZ) >= 15 * HZ) g.effects = [];
+        else {
+          core.hp = Math.round(core.max * (1 - i / (125 * HZ)));
+          core.lastHit = g.tick;
+          g.effects = [event('hit', 0, core.id, 44)];
+        }
+      } else {
+        const attacker = here[i % here.length],
+          target = here[(i + here.length / 2) % here.length];
+        target.damageLog[attacker.id] = target.lastHeroHit = g.tick;
+        target.hp = Math.round(target.max * (target.team === 1 ? 0.58 : 0.8));
+        g.effects = [event('hit', attacker.id, target.id, 55)];
+      }
+      const line = n.tick();
+      if (line) calls.push(line);
+    }
+    expect(calls.length).toBeGreaterThan(37);
+    expect(new Set(calls.map((line) => line.text)).size).toBe(calls.length);
+    let switches = 0;
+    for (let i = 1; i < calls.length; i++) {
+      const a = calls[i - 1],
+        b = calls[i];
+      if (isAnalyst(a) !== isAnalyst(b)) switches++;
+      const gap = (b.tick - a.tick) / HZ - secondsFor(a);
+      expect(gap).toBeGreaterThanOrEqual(0);
+      expect(gap).toBeLessThan(1.5);
+    }
+    expect(switches).toBeGreaterThan(calls.length * 0.65);
+    if (kind === 'repeated push')
+      expect(calls.map((l) => l.cue)).toEqual(expect.arrayContaining(['relief', 'backAtIt']));
+  },
+);
+
+it('answers a trade using the health at the handoff and lets a kill cancel the question', () => {
+  for (const result of ['blue', 'red', 'kill', 'disengage']) {
+    const g = new Game();
+    const n = new Narrator(g);
+    const blue = g.heroes[0],
+      red = g.heroes[5];
+    for (const h of [blue, red]) Object.assign(h, pt(0, 0));
+    g.tick = 200 * HZ;
+    red.hp = Math.floor(red.max * 0.6);
+    red.damageLog[blue.id] = g.tick;
+    g.effects = [event('hit', blue.id, red.id, 70)];
+    const opening = n.tick()!;
+    g.tick += Math.ceil((secondsFor(opening) + 0.2) * HZ);
+    red.damageLog[blue.id] = g.tick;
+    const question = n.tick()!;
+    expect(question.cue).toBe('tradeAsk');
+    g.tick += Math.ceil((secondsFor(question) + 0.2) * HZ);
+    if (result === 'red') blue.hp = Math.floor(blue.max * 0.3);
+    if (result !== 'disengage') blue.damageLog[red.id] = g.tick;
+    g.effects = result === 'kill' ? [event('fall', red.id, blue.id)] : [];
+    const response = n.tick()!;
+    if (result === 'kill') expect(response.cue).toBe('firstRed');
+    else if (result === 'disengage')
+      expect(['tradeBlue', 'tradeRed', 'tradeEqual']).not.toContain(response.cue);
+    else expect(response.cue).toBe(result === 'blue' ? 'tradeBlue' : 'tradeRed');
+  }
+});
+
+it('lets either voice cut in on a result but protects the payoff', () => {
+  for (const cue of ['sustain', 'moneyBlue'] as const) {
+    const g = new Game();
+    const n = new Narrator(g);
+    g.tick = 120 * HZ;
+    n.current = { ...n.current, tick: g.tick, cue, text: commentary[cue][2] };
+    g.tick += 1.25 * HZ;
+    g.effects = [event('fall', 5, 0)];
+    const cut = n.tick()!;
+    expect(cut).toMatchObject({ title: 'First blood', interrupt: true, intensity: 3, team: 1 });
+    expect(recording(cut.cue) === 'analyst').not.toBe(recording(cue) === 'analyst');
+    expect(cut.text).toContain('Red');
+    const take = isAnalyst(cut) ? live.first1_connie : live.open1_connie;
+    expect(cut.text).toBe(take[3]);
+    expect(secondsFor(cut)).toBe(take[1]);
+    expect(cut.speech?.parts[0].start).toBe(take[0]);
+    g.tick += HZ;
+    g.effects = [event('fall', 1, 6)];
+    expect(n.tick()).toBeUndefined();
+    g.tick = cut.tick + Math.ceil((secondsFor(cut) + 0.08) * HZ);
+    g.effects = [];
+    expect(n.tick()).toMatchObject({ title: 'Trade', team: 0 });
+  }
+});
+
+it('keeps a small trade under the conversation and breaks in on critical health', () => {
+  const g = new Game();
+  const n = new Narrator(g);
+  g.tick = 120 * HZ;
+  const [a, b] = [g.heroes[0], g.heroes[5]];
+  Object.assign(a, pt(100, 0));
+  Object.assign(b, pt(0, 0));
+  n.current = { ...n.current, tick: g.tick, cue: 'farm', text: commentary.farm[2] };
+  g.tick += 1.25 * HZ;
+  g.effects = [event('hit', 0, 5, 15)];
+  expect(n.tick()).toBeUndefined();
+  g.tick += 0.25 * HZ;
+  b.hp = 15;
+  g.effects = [event('hit', 0, 5, 200)];
+  const call = n.tick()!;
+  expect(call).toMatchObject({ title: 'In danger', interrupt: true, focus: b });
+  expect(recording(call.cue)).toBe('analyst');
+});
+
+it('finishes the last word before a kill and ignores a stale warning', () => {
+  const g = new Game();
+  const n = new Narrator(g);
+  g.tick = 100 * HZ;
+  n.current = { ...n.current, tick: g.tick, cue: 'sustain', text: commentary.sustain[2] };
+  g.tick += Math.floor((commentary.sustain[1] - 0.2) * HZ);
+  g.effects = [event('fall', 0, 5)];
+  expect(n.tick()).toBeUndefined();
+  g.tick += 0.4 * HZ;
+  g.effects = [];
+  const call = n.tick()!;
+  expect(call.cue).toBe('firstBlue');
+  expect(call.interrupt).toBeFalsy();
+});
+
+it('builds from a trade to a team fight and cools down locally', () => {
+  const g = new Game();
+  const pacing = new FightPacing(g);
+  const [a, b] = [g.heroes[0], g.heroes[5]];
+  const here = pt(200, 400);
+  expect(pacing.level(here)).toBe(0);
+  pacing.record('hit', a, here, b, 40);
+  expect(pacing.level(here)).toBe(1);
+  g.tick += HZ;
+  pacing.record('ultimate', b, here);
+  expect(pacing.level(here)).toBe(2);
+  pacing.record('hit', g.heroes[1], here, g.heroes[6], 90);
+  pacing.record('hit', g.heroes[2], here, b, 80);
+  expect(pacing.level(here)).toBe(3);
+  expect(pacing.level(pt(5000, 5000))).toBe(0);
+  g.tick += 4 * HZ;
+  expect(pacing.level(here)).toBe(1);
+  g.tick += 3 * HZ;
+  expect(pacing.level(here)).toBe(0);
+});
+
+it('uses neutral camera audio and no private gold, even outside Blue vision', () => {
+  const g = new Game();
+  const enemy = g.heroes[5];
+  expect(g.visible(0, enemy)).toBe(false);
+  g.effects = [
+    { ...event('attack', 5, 0), a: enemy },
+    event('gold', 0, 0, 200),
+    event('gold', 5, 5, 200),
+  ];
+  const active = capture([], g, undefined, new Set(g.units.map((u) => u.id)));
+  expect(active.map((e) => e.kind)).toEqual(['attack']);
+  const audio = new CombatSound();
+  const sounds: SoundId[] = [];
+  const play = (id: SoundId) => sounds.push(id);
+  expect(audio.tick(g, undefined, active, enemy, play)).toBeUndefined();
+  expect(sounds).toHaveLength(1);
+  audio.tick(g, undefined, active, g.heroes[0], play);
+  expect(sounds).toHaveLength(1);
+});

@@ -1,4 +1,4 @@
-import { mapName } from '../game/map';
+import { mapName, teamNames } from '../game/map';
 import type { HeroId } from '../game/heroes';
 import { heroes } from '../game/heroes';
 import { heroArt } from '../render/heroArt';
@@ -120,7 +120,7 @@ export class Lobby {
       `<div class="overline">${mapName}</div><h2>Match room</h2>
    <p>${room.link.mode === 'tabs' ? 'Local tabs' : 'Online'} &nbsp;·&nbsp; Share this code to invite players</p>
    <button class="roomCode" title="Copy code" id="copy">${room.code} ${icon('copy')}</button>
-   <div class="teams"><section><h3>Azure</h3>${team(0)}</section><section><h3>Ember</h3>${team(1)}</section></div>
+   <div class="teams">${teamNames.map((name, side) => `<section><h3>${name}</h3>${team(side)}</section>`).join('')}</div>
    <p>${roster.filter((s) => !s.bot).length} / 10 players &nbsp;·&nbsp; Empty seats will be filled by bots</p>
    <div class="buttons"><button id="swap" class="outlined" ${otherFull ? 'disabled' : ''}>Switch side</button>
    ${room.hosting ? '<button id="start" class="gold">Start match</button>' : '<span>Waiting for host…</span>'}</div>`,

@@ -36,7 +36,8 @@ export function selectScreen(gallery: Gallery) {
  <div id="shadow"></div>
  <header>
  <div class="brand"><span class="standard"><img src="${import.meta.env.BASE_URL}crest.svg" alt=""></span><b>Pridefall</b></div>
- <nav><button class="plain" aria-label="Controls" data-do="controls">${icon('keyboard')}<span>Controls</span></button>
+ <nav><button class="plain" data-do="observe" title="Watch a narrated 5v5 AI match">${icon('eye')}Observe</button>
+ <button class="plain" aria-label="Controls" data-do="controls">${icon('keyboard')}<span>Controls</span></button>
  <i></i><button class="plain sound" aria-label="Toggle sound" data-do="sound">${icon(muted ? 'mute' : 'sound')}</button>
  <button class="plain" aria-label="Fullscreen" data-do="fullscreen">${icon('fullscreen')}</button></nav>
  </header>

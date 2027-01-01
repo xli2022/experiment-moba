@@ -1,4 +1,8 @@
 const paths: Record<string, string> = {
+  eye: '<path d="M1.5 12S5 4.5 12 4.5 22.5 12 22.5 12 19 19.5 12 19.5 1.5 12 1.5 12Z"/><circle cx="12" cy="12" r="3.65"/>',
+  mic: '<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1m-7 8v4m-4 0h8"/>',
+  micOff:
+    '<path d="M9 5a3 3 0 0 1 6 0v5M9 9v3a3 3 0 0 0 5 2M5 10v1a7 7 0 0 0 12 5m2-3v-3m-7 8v4m-4 0h8M2 2l20 20"/>',
   keyboard:
     '<rect x="1" y="5" width="22" height="14" rx="2"/><path d="M5 9h.25M8.4 9h.25m3.25 0h.25m3.25 0h.25m3.25 0h.25M5 12h.25m3.15 0h.25m3.25 0h.25m3.25 0h.25m3.25 0h.25M8 15.4h8"/>',
   sound: '<path d="M3 9h4l5-5v16l-5-5H3zM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>',

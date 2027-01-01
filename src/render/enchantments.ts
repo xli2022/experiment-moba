@@ -303,29 +303,30 @@ function zone(f: Radiance, z: Zone, time: number, enemy: boolean) {
 export function fields(
   f: Radiance,
   game: Game,
-  player: Unit,
+  player: Unit | undefined,
   now: number,
   inView: (p: Vec, r: number) => boolean,
 ) {
   const time = now / HZ;
+  const team = player?.team ?? 0;
   for (const z of game.zones) {
-    if ((z.kind === 'assassinRing' || z.kind === 'droppedAxe') && z.fromId !== player.id) continue;
+    if (player && (z.kind === 'assassinRing' || z.kind === 'droppedAxe') && z.fromId !== player.id) continue;
     if (z.targetId >= 0 && (z.kind === 'explosiveBomb' || z.kind === 'timeBomb')) {
       const host = game.get(z.targetId);
-      if (host && !game.visible(player.team, host)) continue;
+      if (player && host && !game.visible(player.team, host)) continue;
     }
-    const enemy = z.team !== player.team;
+    const enemy = z.team !== team;
     if (
       !inView(world(z), z.radius / 100 + 2) ||
-      (enemy && (z.kind === 'vision' || !game.hasVision(player.team, z)))
+      (player && enemy && (z.kind === 'vision' || !game.hasVision(team, z)))
     )
       continue;
     zone(f, z, time, enemy);
   }
   for (const th of game.thralls) {
-    const ally = th.team === player.team;
+    const ally = th.team === team;
     const p = world(th);
-    if (!inView(p, 4) || (!ally && !game.hasVision(player.team, th))) continue;
+    if (!inView(p, 4) || (player && !ally && !game.hasVision(team, th))) continue;
     const c = ally ? ice : 0xff8d92;
     f.ink.band(p, 3.5, 0.055, c, 0.66);
     f.ink.band(p, 3.5, 1.07, c, 0.21, 0);

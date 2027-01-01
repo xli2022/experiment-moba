@@ -7,6 +7,7 @@ import './ui/game.css';
 import './ui/shop.css';
 import './ui/kingdom.css';
 import './ui/gallery.css';
+import './ui/observer.css';
 import * as T from 'three';
 import { loadHeroes } from './render/actors';
 import { selectScreen } from './ui/select';
@@ -14,7 +15,6 @@ import { playIntro } from './ui/intro';
 import { el, modal, controls, dismiss, fullscreen } from './ui/common';
 import { cue, muted, toggleSound, unlock, setMusic, soundVisibilityChanged } from './ui/sound';
 import { icon } from './ui/icons';
-import { Session } from './ui/session';
 import type { BattleView } from './render/battle';
 import { Lobby } from './ui/lobby';
 import { soloMatch } from './net/room';
@@ -35,10 +35,11 @@ async function init() {
   // Choose once so rotating a phone never switches to desktop textures.
   const compact =
     matchMedia('(pointer: coarse)').matches || renderer.capabilities.maxTextureSize <= 4096;
-  // Fetch both scenes in parallel with the hero models.
-  const [battle, { Gallery }] = await Promise.all([
+  // Fetch the match interface and both scenes in parallel with the hero models.
+  const [battle, { Gallery }, { Session }] = await Promise.all([
     import('./render/battle'),
     import('./render/gallery'),
+    import('./ui/session'),
     loadHeroes((loaded, total) => {
       el('#loader small').textContent = `Loading heroes… ${loaded} / ${total}`;
     }, compact),
@@ -47,10 +48,10 @@ async function init() {
   const gallery = new Gallery(renderer, compact);
   const choose = selectScreen(gallery);
   setMusic('map');
-  let session: Session | undefined;
+  let session: InstanceType<typeof Session> | undefined;
   let view: BattleView | undefined;
   const lobby = new Lobby(play);
-  function play(match: Lockstep) {
+  function play(match: Lockstep | 'observe') {
     setMusic('battle');
     dismiss();
     el('#notice').hidden = true;
@@ -60,11 +61,11 @@ async function init() {
     session = new Session(match, view, quit);
   }
   function quit(again = false) {
-    const replay = again && session?.solo ? session.hero.hero : undefined;
+    const replay = again && session?.solo ? (session.hero?.hero ?? 'observe') : undefined;
     session?.destroy();
     session = undefined;
     lobby.close();
-    if (replay) play(soloMatch(replay));
+    if (replay) play(replay === 'observe' ? replay : soloMatch(replay));
     else {
       el('#selection').hidden = false;
       setMusic('map');
@@ -114,6 +115,7 @@ async function init() {
     switch (action) {
       case 'sound':
         toggleSound();
+        session?.observer?.soundChanged();
         document
           .querySelectorAll('.sound')
           .forEach((n) => (n.innerHTML = icon(muted ? 'mute' : 'sound')));
@@ -132,6 +134,9 @@ async function init() {
         break;
       case 'play':
         play(soloMatch(gallery.selected));
+        break;
+      case 'observe':
+        play('observe');
         break;
     }
   });

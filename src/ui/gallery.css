@@ -112,11 +112,18 @@ nav {
 nav i {
   display: none;
 }
-nav .plain:first-child {
+nav [data-do='observe'],
+nav [data-do='controls'] {
   width: auto;
   padding: 0 0.94em;
   gap: 0.48em;
   border-radius: 1.5em;
+}
+nav [data-do='observe'] {
+  --face: linear-gradient(#cf9cff, #8e57e7 46%, #6536bf 51%, #9651e5);
+  --light: #f3d4ff;
+  --lip: #49237f;
+  -webkit-text-stroke-color: #351758;
 }
 #heroInfo {
   --card: min(37.5vw, 64vh);
@@ -466,16 +473,20 @@ footer:after {
     padding: 0 4vw;
   }
   .brand {
-    font-size: min(7.4vw, 4vh);
+    font-size: min(5.6vw, 4vh);
   }
   nav {
-    font-size: min(3.65vw, 2.15vh);
-    gap: 0.82em;
+    font-size: min(3.28vw, 2.15vh);
+    gap: 0.78em;
   }
-  nav .plain:first-child {
+  nav [data-do='controls'] {
     width: 2.24em;
     padding: 0;
     border-radius: 50%;
+  }
+  nav [data-do='observe'] {
+    padding-inline: 0.62em;
+    gap: 0.28em;
   }
   nav span {
     display: none;

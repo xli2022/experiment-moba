@@ -186,11 +186,11 @@ export class Minimap {
     ctx.stroke();
   }
 
-  private hero(ctx: CanvasRenderingContext2D, u: Unit, player: Unit) {
+  private hero(ctx: CanvasRenderingContext2D, u: Unit, player?: Unit) {
     const mine = u === player,
       x = pixel(u.x),
       y = pixel(u.z);
-    const color = mine ? self : u.team === player.team ? ally : enemy;
+    const color = mine ? self : u.team === (player?.team ?? 0) ? ally : enemy;
     const r = mine ? 14 : 11;
     const face = this.faces.get(u.hero)!;
     disk(ctx, x, y, r, color, outline, 3);
@@ -243,7 +243,7 @@ export class Minimap {
   draw(
     ctx: CanvasRenderingContext2D,
     g: Game,
-    p: Unit,
+    p: Unit | undefined,
     seen: Set<number>,
     mist: HTMLCanvasElement,
     center: Point,
@@ -257,7 +257,7 @@ export class Minimap {
       ctx.beginPath();
       ctx.moveTo(pixel(g.a.x), pixel(g.a.z));
       ctx.lineTo(pixel(g.b.x), pixel(g.b.z));
-      ctx.strokeStyle = g.team === p.team ? ally : enemy;
+      ctx.strokeStyle = g.team === (p?.team ?? 0) ? ally : enemy;
       ctx.lineWidth = 4;
       ctx.stroke();
     }
@@ -269,7 +269,7 @@ export class Minimap {
       if (!u.alive || u.kind === 'hero' || u.kind === 'monster' || !seen.has(u.id)) continue;
       const x = pixel(u.x),
         y = pixel(u.z),
-        color = u.team === p.team ? ally : enemy;
+        color = u.team === (p?.team ?? 0) ? ally : enemy;
       if (u.structure) {
         if (u.kind === 'tower') {
           disk(ctx, x, y, 5.8, color);
@@ -278,7 +278,7 @@ export class Minimap {
         } else diamond(ctx, x, y, u.kind === 'core' ? 12 : 7.5, color);
       } else disk(ctx, x, y, u.siege ? 4.3 : 3, color, outline, 1);
     }
-    this.route(ctx, p);
+    if (p) this.route(ctx, p);
     const x = pixel(center.x - halfWidth),
       y = pixel(center.z - halfDepth),
       w = 2 * k * halfWidth,
@@ -292,6 +292,6 @@ export class Minimap {
     ctx.lineWidth = 2;
     ctx.strokeRect(x, y, w, h);
     for (const u of g.heroes) if (u !== p && u.alive && seen.has(u.id)) this.hero(ctx, u, p);
-    if (p.alive) this.hero(ctx, p, p);
+    if (p?.alive) this.hero(ctx, p, p);
   }
 }

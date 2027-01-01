@@ -8,6 +8,9 @@ import { checkMobile } from './check-mobile.mjs';
 const { regions, sampleRate } = (await runnerImport(resolve('src/ui/soundBank.ts'))).module;
 const { abilities } = (await runnerImport(resolve('src/ui/combatSound.ts'))).module;
 const { voiceRegions, voiceRate } = (await runnerImport(resolve('src/ui/voiceBank.ts'))).module;
+const { original, plays, analyst } = (await runnerImport(resolve('src/ui/commentaryBank.ts')))
+  .module;
+const { live } = (await runnerImport(resolve('src/ui/liveBank.ts'))).module;
 const { lines } = (await runnerImport(resolve('src/ui/heroVoice.ts'))).module;
 
 // A local Nostr test relay handles only signaling. Game traffic still uses the
@@ -67,6 +70,183 @@ const browser = await chromium.launch({
 const errors = [];
 const snap = async (page, name) =>
   page.screenshot({ path: '.checks/' + name + '.jpg', quality: 90 });
+
+async function observation(page) {
+  // Verify what the observer actually sent to Web Audio, including the
+  // caption, playback bounds and cancellation of the playing source.
+  await page.evaluate(
+    (banks) => {
+      window.lines = [];
+      window.checks = [];
+      window.turns = [];
+      const checked = new Set();
+      const decode = BaseAudioContext.prototype.decodeAudioData;
+      BaseAudioContext.prototype.decodeAudioData = async function (data) {
+        const buffer = await decode.call(this, data);
+        const bank = banks.find(
+          (rows) => Math.abs(buffer.duration - rows.at(-1)[0] - rows.at(-1)[1]) < 0.2,
+        );
+        if (bank) {
+          const pcm = buffer.getChannelData(0);
+          const rate = buffer.sampleRate;
+          for (const [t, d, text] of bank) {
+            if (
+              t + d > buffer.duration ||
+              !pcm.subarray(t * rate, (t + d) * rate).some((v) => Math.abs(v) > 0.03)
+            )
+              window.checks.push(text);
+          }
+          checked.add(bank);
+          window.checked = checked.size;
+        }
+        return buffer;
+      };
+      const start = AudioBufferSourceNode.prototype.start;
+      const stop = AudioBufferSourceNode.prototype.stop;
+      const tracks = new WeakSet();
+      AudioBufferSourceNode.prototype.start = function (when, offset, duration) {
+        const bank = banks.find(
+          (rows) => Math.abs(this.buffer.duration - rows.at(-1)[0] - rows.at(-1)[1]) < 0.2,
+        );
+        if (bank) {
+          const take = bank.find(([t, d]) => t === offset && d === duration);
+          if (!take) throw Error('Invalid commentary region');
+          window.turns.push({
+            start: this.context.currentTime,
+            duration,
+            track: banks.indexOf(bank),
+            text: take[2],
+          });
+          tracks.add(this);
+          window.lines.push(take[2]);
+        }
+        return start.apply(this, arguments);
+      };
+      AudioBufferSourceNode.prototype.stop = function () {
+        if (tracks.has(this)) window.lines.push(null);
+        return stop.apply(this, arguments);
+      };
+      window.restoreAudio = () => {
+        BaseAudioContext.prototype.decodeAudioData = decode;
+        AudioBufferSourceNode.prototype.start = start;
+        AudioBufferSourceNode.prototype.stop = stop;
+      };
+    },
+    [
+      ...[original, plays, analyst].map((bank) => Object.values(bank)),
+      Object.values(live).map(([start, length, , text]) => [start, length, text]),
+    ],
+  );
+  await page.click('[data-do=observe]');
+  await page.waitForSelector('#caption');
+  const opening = await page.textContent('#caption');
+  const lines = () => page.evaluate(() => window.lines);
+  await page.waitForFunction(() => window.lines.length > 0);
+  assert.deepEqual(await lines(), [opening]);
+  await page.click('[data-do=narration]');
+  assert.equal((await lines()).at(-1), null);
+  await page.click('[data-do=narration]');
+  assert.equal(await page.locator('#arena .hud, #arena [data-skill]').count(), 0);
+  for (const key of ['p', 'b', 'q', 'Shift+w', '1', 'ArrowRight']) await page.keyboard.press(key);
+  assert(await page.locator('#modal').isHidden());
+  await page.keyboard.down('Tab');
+  assert.equal(await page.locator('#board .stat:not(.heading) small:text-is("AI")').count(), 10);
+  assert.equal(await page.locator('#board .mine').count(), 0);
+  const headings = await page.locator('#board .heading strong').allTextContents();
+  assert.deepEqual(
+    headings.map((text) => text.split(' · ')[0]),
+    ['Blue', 'Red'],
+  );
+  await page.keyboard.up('Tab');
+  await page.locator('#mini').click({ button: 'right' });
+  await page.waitForSelector('#camera[aria-pressed=false]');
+  await page.keyboard.press('Space');
+  await page.waitForSelector('#camera[aria-pressed=true]');
+  await page.mouse.move(600, 300);
+  await page.mouse.down();
+  await page.mouse.move(675, 385);
+  await page.mouse.up();
+  await page.waitForSelector('#camera[aria-pressed=false]');
+  await page.click('#camera');
+  await page.waitForSelector('#camera[aria-pressed=true]');
+  await page.waitForFunction(
+    () =>
+      window.checked === 4 &&
+      window.turns.some((t) => t.track === 2) &&
+      document.querySelector('.callHeading strong').textContent === 'Bottom lane' &&
+      window.lines.at(-1) === document.querySelector('#caption').textContent,
+    null,
+    { timeout: 40000 },
+  );
+  const { checks, turns } = await page.evaluate(() => ({
+    checks: window.checks,
+    turns: window.turns,
+  }));
+  assert.deepEqual(checks, []);
+  const analystTurn = turns.findLastIndex((turn) => turn.track === 2);
+  const handoff =
+    turns[analystTurn + 1].start - turns[analystTurn].start - turns[analystTurn].duration;
+  assert(handoff >= -0.05 && handoff < 1.25, 'Commentary handoff ' + handoff);
+  assert.equal((await lines()).at(-1), await page.textContent('#caption'));
+  assert.match(await page.textContent('#callDetail'), /Blue .* and /);
+  await snap(page, 'observation');
+  await page.click('#arena [data-do=sound]');
+  assert.equal((await lines()).at(-1), null);
+  assert(await page.locator('[data-do=narration]').isDisabled());
+  await page.click('#arena [data-do=sound]');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await snap(page, 'observation-mobile');
+  const map = await page.locator('#mini').boundingBox();
+  const panel = await page.locator('#commentary').boundingBox();
+  assert(
+    map && panel && map.y + map.height <= panel.y && panel.x >= 0 && panel.x + panel.width <= 390,
+  );
+  await page.keyboard.press('Escape');
+  const paused = await page.textContent('#time');
+  await page.waitForTimeout(1150);
+  assert.equal(await page.textContent('#time'), paused);
+  await page.click('#modal [data-do=controls]');
+  await page.waitForSelector('#dialogTitle:text-is("Observation")');
+  await page.keyboard.press('Escape');
+  await page.click('[data-do=leave]');
+  await page.click('[data-do=exit]');
+
+  await page.evaluate(() => {
+    window.restoreAudio();
+    window.lines = [];
+    Object.defineProperty(window, 'speechSynthesis', {
+      configurable: true,
+      value: {
+        getVoices: () => [],
+        speak: (line) => window.lines.push(line.text),
+        cancel: () => window.lines.push(null),
+      },
+    });
+  });
+  const missing = '**/commentary*.mp3';
+  await page.route(missing, (route) => route.abort());
+  await page.click('[data-do=observe]');
+  await page.waitForFunction(() => window.lines.length > 0);
+  assert.deepEqual(await lines(), [opening]);
+  await page.keyboard.press('Escape');
+  assert.equal((await lines()).at(-1), null);
+  await page.click('[data-do=leave]');
+  await page.click('[data-do=exit]');
+  await page.evaluate(() => Object.defineProperty(window, 'speechSynthesis', { value: undefined }));
+  await page.click('[data-do=observe]');
+  await page.waitForSelector('#caption');
+  assert.equal(await page.textContent('#caption'), opening);
+  await page.waitForSelector('[data-do=narration]:disabled');
+  await page.unroute(missing);
+  await page.keyboard.press('Escape');
+  await page.click('[data-do=leave]');
+  await page.click('[data-do=exit]');
+  await page.setViewportSize({ width: 1366, height: 768 });
+  console.log(
+    'observation, live recordings, free camera, narration controls, speech and captions fallback passed',
+  );
+}
+
 async function solo() {
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
   const music = (duration, resumed = false) =>
@@ -218,6 +398,11 @@ async function solo() {
         );
       }
       assert.equal(await page.locator('footer .actions button').count(), 2);
+      assert(
+        await page
+          .locator('header nav')
+          .evaluate((nav) => nav.getBoundingClientRect().right <= innerWidth),
+      );
     };
     await checkRoster();
     const portraits = await page
@@ -406,6 +591,7 @@ async function solo() {
       'returning to selection does not replay intro',
     );
     await page.waitForFunction(() => window.detailedHero === 'fee');
+    await observation(page);
     await page.click('[data-hero=lancelot]');
     await page.click('[data-do=play]');
     await page.waitForSelector('.hud');
@@ -467,6 +653,7 @@ async function multiplayer(mode) {
       pages.map((page) => page.waitForSelector('.room:has-text("3 / 10 players")')),
     );
     console.log(mode, 'all three players joined');
+    assert.deepEqual(await host.locator('.teams h3').allTextContents(), ['Blue', 'Red']);
     await guest.click('#swap');
     await host.waitForSelector('.teams section:first-child .seat:has-text("Knight")');
     assert.equal(await host.locator('.seat img').count(), 10);

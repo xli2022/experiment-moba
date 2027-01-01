@@ -1,6 +1,6 @@
 // Sandboxed embeds and some privacy settings deny even reading localStorage.
 // Keep preferences for this page when the browser won't persist them.
-type Preference = 'veilfall-muted' | 'veilfall-name';
+type Preference = 'veilfall-muted' | 'veilfall-name' | 'veilfall-narration';
 const current = new Map<Preference, string>();
 
 export function readPreference(key: Preference) {

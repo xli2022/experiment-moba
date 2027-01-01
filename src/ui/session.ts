@@ -5,7 +5,7 @@ import { gear, SLOTS, recommended, purchase } from '../game/items';
 import { Shop, itemIcon } from './shop';
 import { heroes, keys, LEVEL_CAP } from '../game/heroes';
 import { heroArt } from '../render/heroArt';
-import { clamp, pt, mapName, laneNames, MAP_SPAN, LIMIT, brushAt } from '../game/map';
+import { clamp, pt, mapName, laneNames, teamNames, MAP_SPAN, LIMIT, brushAt } from '../game/map';
 import type { Lockstep } from '../net/lockstep';
 import type { BattleView } from '../render/battle';
 import {
@@ -19,21 +19,18 @@ import {
   notice,
   dismiss,
   controls,
+  clock,
 } from './common';
 import { icon } from './icons';
 import { cue, muted, pauseMatchAudio, playCombat, setMusic, speak } from './sound';
 import { CombatSound } from './combatSound';
+import { kills, observationGame, who } from './narration';
+import { Observer, observerControls, observerHud } from './observer';
 
-const clock = (tick: number) =>
-  [Math.floor(tick / HZ / 60), Math.floor(tick / HZ) % 60]
-    .map((v) => String(v).padStart(2, '0'))
-    .join(':');
 const instructions =
   'Break Outer, Inner, and Inhibitor turrets to destroy an Inhibitor, then take the Nexus Turrets and Nexus.';
 const width = (n: string, v: number) =>
   (el(n).style.width = Math.max(0, Math.min(100, v * 100)) + '%');
-const kills = (g: Game, team: number) =>
-  g.heroes.reduce((n, u) => n + (u.team === team ? u.kills : 0), 0);
 const text = (n: string, t: string | number) => {
   const a = el(n);
   if (a.textContent !== String(t)) a.textContent = String(t);
@@ -62,7 +59,9 @@ const arena = el('#arena');
 
 export class Session {
   readonly g: Game;
-  readonly hero: Unit;
+  readonly hero?: Unit;
+  readonly observer?: Observer;
+  private readonly match?: Lockstep;
   readonly solo: boolean;
   private abort = new AbortController();
   private keySet = new Set<string>();
@@ -82,19 +81,38 @@ export class Session {
   private audio = new CombatSound();
 
   constructor(
-    private match: Lockstep,
+    match: Lockstep | 'observe',
     private view: BattleView,
     private quit: (again?: boolean) => void,
   ) {
-    this.g = match.game;
-    this.hero = match.hero;
-    this.solo = match.link.mode === 'solo';
-    const p = this.hero;
-    const resClass = heroes[p.hero].resource;
+    this.match = match === 'observe' ? undefined : match;
+    this.hero = this.match?.hero;
+    this.g = this.match?.game ?? observationGame();
+    this.solo = !this.match || this.match.link.mode === 'solo';
     arena.hidden = false;
+    arena.classList.toggle('observing', !this.hero);
     arena.innerHTML = `<canvas id="fx"></canvas>
     <div class="score"><b id="friendly">0</b><img class="battleCrest" src="${import.meta.env.BASE_URL}crest.svg" alt=""><b id="enemy">0</b><time id="time">00:00</time><div class="coreBar"><i id="ourCore"></i><i id="theirCore"></i></div></div>
     <div class="utilities"><button data-do="scoreboard" class="plain" title="Scoreboard (Tab)" aria-label="Scoreboard">${icon('list')}</button><button class="plain sound" data-do="sound" aria-label="Toggle sound">${icon(muted ? 'mute' : 'sound')}</button><button data-do="pause" class="plain" title="Menu (Esc)" aria-label="Match menu">${icon('pause')}</button></div>
+    ${this.hero ? this.playerHud(this.hero) : observerHud}
+    <div id="feed"></div>
+    <canvas width="540" height="540" id="mini" aria-label="${mapName} minimap" title="${mapName}"></canvas>
+    <div id="board" hidden></div>`;
+    this.inputButtons = Array.from(arena.querySelectorAll<HTMLButtonElement>('[data-skill]'));
+    view.start(this.g, this.hero, el('#fx'), el('#mini'));
+    if (!this.hero) this.observer = new Observer(this.g, this.abort.signal);
+    this.bind();
+    this.hud();
+    this.prev = performance.now();
+    if (!this.solo) {
+      this.worker = new Worker(new URL('../net/pulse.ts', import.meta.url), { type: 'module' });
+      this.worker.onmessage = () => this.advance(performance.now());
+    }
+  }
+
+  private playerHud(p: Unit) {
+    const resClass = heroes[p.hero].resource;
+    return `<button id="recenter" class="outlined" data-do="follow" hidden>Follow hero</button>
     <div class="teamBar">${this.g.heroes
       .filter((a) => a.team === p.team && a !== p)
       .map(
@@ -102,7 +120,6 @@ export class Session {
           `<button data-ally="${u.id}" title="View ${u.name}"><img alt="${u.name}" src="${heroArt[u.hero].portrait}"><time id="revive${u.id}"></time><span><i id="hp${u.id}"></i></span></button>`,
       )
       .join('')}</div>
-    <div id="feed"></div>
     <div id="objective"><strong>${mapName}</strong><div>${p.lane === 3 ? 'Jungle · Buy Scorchclaw Pup' : laneNames[p.lane] + ' lane · Spend your starting gold'} <kbd>P</kbd> Shop</div><small>First wave 0:30 &nbsp; ◆ &nbsp; Jungle 1:30 &nbsp; ◆ &nbsp; Drake 5:00</small></div><div id="status" hidden></div>
     <div class="hud">
      <button class="identity" data-do="follow" title="Center camera (Space)"><img src="${heroArt[p.hero].portrait}" alt="${heroes[p.hero].name}"><b id="level">1</b></button>
@@ -116,19 +133,7 @@ export class Session {
       <button class="shopOpen" data-do="shop" title="Item shop (P)"><span>${icon('coin')}<b id="gold"></b></span>Shop <kbd>P</kbd></button>
       <div id="equipped"></div>
      </div>
-    </div>
-    <canvas width="540" height="540" id="mini" aria-label="${mapName} minimap" title="${mapName}"></canvas>
-    <button id="recenter" class="outlined" data-do="follow" hidden>Follow hero</button>
-    <div id="board" hidden></div>`;
-    this.inputButtons = Array.from(arena.querySelectorAll<HTMLButtonElement>('[data-skill]'));
-    view.start(this.g, match.slot, el('#fx'), el('#mini'));
-    this.bind();
-    this.hud();
-    this.prev = performance.now();
-    if (!this.solo) {
-      this.worker = new Worker(new URL('../net/pulse.ts', import.meta.url), { type: 'module' });
-      this.worker.onmessage = () => this.advance(performance.now());
-    }
+    </div>`;
   }
 
   private get paused() {
@@ -136,7 +141,7 @@ export class Session {
   }
   private walk() {
     const down = (s: string) => Number(this.keySet.has(s));
-    this.match.issue({
+    this.match?.issue({
       type: 'walk',
       x: down('ArrowRight') - down('ArrowLeft'),
       z: down('ArrowDown') - down('ArrowUp'),
@@ -156,7 +161,8 @@ export class Session {
   }
 
   private cast(index: number) {
-    const p = this.hero,
+    if (!this.match) return;
+    const p = this.match.hero,
       h = heroes[p.hero];
     this.hold = this.view.aim = -1;
     tip.hidden = true;
@@ -195,6 +201,7 @@ export class Session {
 
   private bind() {
     const opts = { signal: this.abort.signal };
+    const match = this.match;
     const view = this.view,
       screen = el('#view');
     const point = (e: PointerEvent) => {
@@ -218,7 +225,7 @@ export class Session {
         point(e);
         el('#board').hidden = true;
         tip.hidden = true;
-        if (e.button === 1) {
+        if (!match || e.button === 1) {
           this.pan = true;
           screen.setPointerCapture(e.pointerId);
           e.preventDefault();
@@ -226,10 +233,10 @@ export class Session {
         }
         if (this.attackMove) {
           this.attackMove = view.range = false;
-          if (e.button === 0 && this.hero.alive) {
-            if (view.hover >= 0) this.match.issue({ type: 'attack', id: view.hover });
+          if (e.button === 0 && match.hero.alive) {
+            if (view.hover >= 0) match.issue({ type: 'attack', id: view.hover });
             else {
-              this.match.issue({ type: 'attackMove', ...view.cursor });
+              match.issue({ type: 'attackMove', ...view.cursor });
               view.moveMark(view.cursor);
             }
           }
@@ -243,16 +250,18 @@ export class Session {
           this.cast(view.aim);
           return;
         }
-        if (!this.hero.alive) return;
-        if (view.hover >= 0) this.match.issue({ type: 'attack', id: view.hover });
+        if (!match.hero.alive) return;
+        if (view.hover >= 0) match.issue({ type: 'attack', id: view.hover });
         else {
-          this.match.issue({ type: 'move', ...view.cursor });
+          match.issue({ type: 'move', ...view.cursor });
           view.moveMark(view.cursor);
         }
       },
       opts,
     );
-    window.addEventListener('pointerup', () => (this.pan = false), opts);
+    const release = () => (this.pan = false);
+    window.addEventListener('pointerup', release, opts);
+    window.addEventListener('pointercancel', release, opts);
     screen.addEventListener(
       'wheel',
       (e) => {
@@ -277,9 +286,9 @@ export class Session {
         }
         if (e.ctrlKey || (e.shiftKey && keys.includes(k))) {
           const index = keys.indexOf(k);
-          if (index !== -1 && modal.hidden) {
+          if (match && index !== -1 && modal.hidden) {
             e.preventDefault();
-            if (!e.repeat && this.hero.canLearn(index)) this.match.issue({ type: 'learn', index });
+            if (!e.repeat && match.hero.canLearn(index)) match.issue({ type: 'learn', index });
           }
           return;
         }
@@ -290,6 +299,9 @@ export class Session {
           else this.state === 'playing' ? this.menu() : this.action('close');
           return;
         }
+        if (modal.hidden && k === ' ') this.action('follow');
+        if (modal.hidden && k === 'TAB') this.board(true);
+        if (!match) return;
         if (k === 'P' && (this.state === 'shop' || this.state === 'playing')) {
           this.state === 'shop' ? this.resume() : this.shop();
           return;
@@ -297,7 +309,7 @@ export class Session {
         if (!modal.hidden) return;
         // Hotkeys 1..6 activate item slots (Health Potion, Stridebreaker, Zhonya's Hourglass)
         if (e.key >= '1' && e.key <= '6') {
-          this.match.issue({ type: 'useItem', index: Number(e.key) - 1 });
+          match.issue({ type: 'useItem', index: Number(e.key) - 1 });
           return;
         }
         const i = keys.indexOf(k);
@@ -315,14 +327,12 @@ export class Session {
           this.keySet.add(e.key);
           this.walk();
         }
-        if (k === ' ') this.action('follow');
-        if (k === 'TAB') this.board(true);
         if (k === 'SHIFT') view.range = true;
         if (k === 'F') this.action('smite');
         if (k === 'B') this.action('recall');
         if (k === 'X' || k === 'S') {
           this.stopInput();
-          this.match.issue({ type: 'stop' });
+          match.issue({ type: 'stop' });
         }
       },
       opts,
@@ -339,32 +349,6 @@ export class Session {
       },
       opts,
     );
-
-    const portrait = el('.identity');
-    portrait.onmouseenter = () => heroTip(this.hero.hero, portrait, this.hero);
-    portrait.onmouseleave = () => (tip.hidden = true);
-
-    el('#equipped').onclick = (e) => {
-      const b = (e.target as Element).closest<HTMLButtonElement>('[data-use-slot]');
-      if (b) this.match.issue({ type: 'useItem', index: Number(b.dataset.useSlot) });
-    };
-
-    this.inputButtons.forEach((b, i) => {
-      const learn = el<HTMLButtonElement>('[data-learn="' + i + '"]');
-      learn.onclick = () => this.match.issue({ type: 'learn', index: i });
-      b.onmouseenter = () => skillTip(this.hero.hero, i, b, this.hero);
-      b.onmouseleave = () => (tip.hidden = true);
-      b.onclick = () => {
-        tip.hidden = true;
-        if (this.attackMove) this.attackMove = view.range = false;
-        if (this.hero.aimShape(i, this.g.tick) === 'self' || !this.hero.canCast(i, this.g.tick))
-          this.cast(i);
-        else {
-          view.aim = view.aim === i ? -1 : i;
-          this.hold = -1;
-        }
-      };
-    });
 
     const map = el('#mini');
     const mapPos = (e: PointerEvent) => {
@@ -383,8 +367,8 @@ export class Session {
     map.oncontextmenu = (e) => e.preventDefault();
     map.onpointerdown = (e) => {
       const p = mapPos(e);
-      if (e.button === 2) {
-        this.match.issue({ type: 'move', ...p });
+      if (match && e.button === 2) {
+        match.issue({ type: 'move', ...p });
         view.moveMark(p);
       } else {
         map.setPointerCapture(e.pointerId);
@@ -394,6 +378,33 @@ export class Session {
     map.onpointermove = (e) => {
       if (map.hasPointerCapture(e.pointerId)) view.focus(mapPos(e));
     };
+    if (!match) return;
+    const portrait = el('.identity');
+    portrait.onmouseenter = () => heroTip(match.hero.hero, portrait, match.hero);
+    portrait.onmouseleave = () => (tip.hidden = true);
+
+    el('#equipped').onclick = (e) => {
+      const b = (e.target as Element).closest<HTMLButtonElement>('[data-use-slot]');
+      if (b) match.issue({ type: 'useItem', index: Number(b.dataset.useSlot) });
+    };
+
+    this.inputButtons.forEach((b, i) => {
+      const learn = el<HTMLButtonElement>('[data-learn="' + i + '"]');
+      learn.onclick = () => match.issue({ type: 'learn', index: i });
+      b.onmouseenter = () => skillTip(match.hero.hero, i, b, match.hero);
+      b.onmouseleave = () => (tip.hidden = true);
+      b.onclick = () => {
+        tip.hidden = true;
+        if (this.attackMove) this.attackMove = view.range = false;
+        if (match.hero.aimShape(i, this.g.tick) === 'self' || !match.hero.canCast(i, this.g.tick))
+          this.cast(i);
+        else {
+          view.aim = view.aim === i ? -1 : i;
+          this.hold = -1;
+        }
+      };
+    });
+
     arena
       .querySelectorAll<HTMLButtonElement>('[data-ally]')
       .forEach((b) => (b.onclick = () => view.focus(this.g.heroes[Number(b.dataset.ally)])));
@@ -410,9 +421,10 @@ export class Session {
   private menu() {
     this.stopInput();
     if (this.solo) pauseMatchAudio(true);
+    this.observer?.stop();
     this.state = 'menu';
     dialog(
-      `<div class="overline">${mapName}</div><h2>${this.solo ? 'Paused' : 'Match menu'}</h2><p>${this.solo ? instructions : 'The online match keeps running.'}</p>
+      `<div class="overline">${mapName}</div><h2>${this.solo ? 'Paused' : 'Match menu'}</h2><p>${this.observer ? 'Observation paused. Drag to pan and press Space to follow the action.' : this.solo ? instructions : 'The online match keeps running.'}</p>
    <button data-do="close" class="gold">Resume</button>
    <button data-do="controls" class="outlined">Controls</button>
    <button data-do="fullscreen" class="outlined">Fullscreen</button>
@@ -435,7 +447,14 @@ export class Session {
         break;
       case 'controls':
         this.state = 'controls';
-        controls();
+        if (this.observer) observerControls();
+        else controls();
+        break;
+      case 'camera':
+        if (this.observer) this.view.follow = !this.view.follow;
+        break;
+      case 'narration':
+        this.observer?.toggleVoice();
         break;
       case 'follow':
         this.view.follow = true;
@@ -444,29 +463,30 @@ export class Session {
         this.board(!!el('#board').hidden);
         break;
       case 'recall':
-        this.match.issue({ type: 'recall' });
+        this.match?.issue({ type: 'recall' });
         break;
       case 'smite': {
+        if (!this.match) return;
         const hovered = this.g.get(this.view.hover);
         const id = hovered?.kind === 'monster' && hovered.alive ? hovered.id : -1;
-        if (this.hero.smiteCharges <= 0) {
+        if (this.match.hero.smiteCharges <= 0) {
           notice('Smite is recharging');
           return;
         }
-        if (this.hero.smiteCd > 0) return;
+        if (this.match.hero.smiteCd > 0) return;
         this.match.issue({ type: 'smite', id });
         break;
       }
       case 'shopRecall':
         this.resume();
-        this.match.issue({ type: 'recall' });
+        this.match?.issue({ type: 'recall' });
         break;
       case 'shop':
         this.shop();
         break;
       case 'leave':
         this.state = 'leave';
-        dialog(`<h2>Leave match?</h2><p>${this.solo ? 'This match will end.' : this.match.hosting ? 'Leaving ends the match for everyone.' : 'A bot will take your place.'}</p>
+        dialog(`<h2>Leave match?</h2><p>${this.solo ? 'This match will end.' : this.match?.hosting ? 'Leaving ends the match for everyone.' : 'A bot will take your place.'}</p>
        <div class="buttons"><button class="outlined" data-do="close">Stay</button><button class="gold" data-do="exit">Leave</button></div>`);
         break;
       case 'exit':
@@ -481,16 +501,16 @@ export class Session {
   private board(visible: boolean) {
     const board = el('#board');
     board.hidden = !visible;
-    el('#objective').hidden = visible || this.g.tick > 140;
+    if (this.hero) el('#objective').hidden = visible || this.g.tick > 140;
     if (!visible) return;
     const row = (u: Unit) => {
       const bounty = shutdown(u.spree);
       return `<div class="stat ${u === this.hero ? 'mine' : ''}"><span><img src="${heroArt[u.hero].portrait}" alt="${heroes[u.hero].name}" title="${heroes[u.hero].name}">${u.name} ${u.bot ? '<small>AI</small>' : ''}${bounty ? `<small class="bounty">+${bounty}g</small>` : ''}</span><b>${u.level}</b><b>${u.kills} / ${u.deaths} / ${u.assists}</b><b>${u.cs}</b><b>${u.earned}</b><span class="loadout">${u.items.map(itemIcon).join('')}</span></div>`;
     };
-    board.innerHTML = [0, 1]
+    board.innerHTML = teamNames
       .map(
-        (team) =>
-          `<div class="stat heading"><strong>${team === 0 ? 'Azure' : 'Ember'} · ${this.g.drakes[team]} Drake${this.g.drakes[team] === 1 ? '' : 's'}${this.g.barons[team] ? ` · ${this.g.barons[team]} Baron` : ''}${this.g.soulTeam === team ? ' · Soul' : ''}</strong><span>Lvl</span><span>K / D / A</span><span>CS</span><span>Gold</span><span>Items</span></div>${this.g.heroes
+        (name, team) =>
+          `<div class="stat heading"><strong>${name} · ${this.g.drakes[team]} Drake${this.g.drakes[team] === 1 ? '' : 's'}${this.g.barons[team] ? ` · ${this.g.barons[team]} Baron` : ''}${this.g.soulTeam === team ? ' · Soul' : ''}</strong><span>Lvl</span><span>K / D / A</span><span>CS</span><span>Gold</span><span>Items</span></div>${this.g.heroes
             .filter((u) => u.team === team)
             .map(row)
             .join('')}`,
@@ -499,13 +519,15 @@ export class Session {
   }
 
   private shop() {
+    const match = this.match;
+    if (!match) return;
     this.stopInput();
     if (this.solo) pauseMatchAudio(true);
     this.state = 'shop';
     this.store = new Shop(
-      this.hero,
+      match.hero,
       (type, index) => {
-        if (this.match.trade(type, index)) {
+        if (match.trade(type, index)) {
           this.events();
           this.hud();
         }
@@ -522,7 +544,7 @@ export class Session {
       const portrait = new Image();
       portrait.src = heroArt[u.hero].portrait;
       portrait.alt = heroes[u.hero].name;
-      portrait.className = u.team === this.hero.team ? 'ally' : 'foe';
+      portrait.className = u.team === (this.hero?.team ?? 0) ? 'ally' : 'foe';
       if (u === killer) item.prepend(portrait);
       else item.append(portrait);
     }
@@ -531,24 +553,25 @@ export class Session {
   }
 
   private events() {
+    this.observer?.tick();
     for (const e of this.g.effects) {
       const target = this.g.get(e.to),
         from = this.g.get(e.from);
       if (e.kind === 'fall' && target) {
-        if (target.kind === 'hero')
-          this.feed(
-            `${from?.idLabel ?? 'Minion'} defeated ${target === this.hero ? 'you' : target.name}`,
-            from,
-            target,
-          );
-        if (target.kind === 'tower')
+        if (target.kind === 'hero') {
+          const killer =
+            this.observer && from?.kind === 'hero' ? who(from) : (from?.idLabel ?? 'Minion');
+          const victim = this.observer ? who(target) : target === this.hero ? 'you' : target.name;
+          this.feed(`${killer} defeated ${victim}`, from, target);
+        }
+        if (target.kind === 'tower' && this.hero)
           this.feed(
             target.team === this.hero.team
               ? `An allied ${target.idLabel} fell`
               : `Enemy ${target.idLabel} destroyed`,
           );
       }
-      if (e.kind === 'inhib' && target) {
+      if (e.kind === 'inhib' && target && this.hero) {
         this.feed(
           target.team === this.hero.team
             ? `Allied ${laneNames[target.lane]} Inhibitor destroyed!`
@@ -556,7 +579,7 @@ export class Session {
         );
       }
       if (e.kind === 'objective' && from) {
-        const teamName = from.team === 0 ? 'Azure' : 'Ember';
+        const teamName = teamNames[from.team];
         const msg =
           e.value === 5
             ? `${teamName} slew Baron Nashor — Hand of Baron!`
@@ -570,7 +593,7 @@ export class Session {
         this.feed(msg, from);
         cue('level');
       }
-      if (e.from === this.hero.id) {
+      if (this.hero && e.from === this.hero.id) {
         if (e.kind === 'level') {
           cue('level');
           notice(
@@ -594,13 +617,15 @@ export class Session {
   private hud() {
     const p = this.hero,
       g = this.g,
-      team = p.team,
-      h = heroes[p.hero];
+      team = p?.team ?? 0;
     text('#time', clock(g.tick));
     text('#friendly', kills(g, team));
     text('#enemy', kills(g, 1 - team));
     width('#ourCore', g.cores[team].hp / g.cores[team].max);
     width('#theirCore', g.cores[1 - team].hp / g.cores[1 - team].max);
+    if (!el('#board').hidden && g.tick % 10 === 0) this.board(true);
+    if (!p) return;
+    const h = heroes[p.hero];
     width('#hp', p.hp / p.max);
     width('#hpTrail', p.hp / p.max);
     const shield = p.totalShield;
@@ -745,7 +770,7 @@ export class Session {
     });
 
     const danger = g.towers.some((t) => t.targeting(p));
-    const message = this.match.waiting
+    const message = this.match?.waiting
       ? 'Waiting for players…'
       : !p.alive
         ? 'Respawn in ' + Math.ceil(p.respawn / HZ) + 's'
@@ -785,7 +810,6 @@ export class Session {
     else status.style.setProperty('--recall', '0%');
     el('#objective').hidden = g.tick > 140 || !el('#board').hidden;
     if (this.state === 'shop') this.store?.update(g.tick);
-    if (!el('#board').hidden && g.tick % 10 === 0) this.board(true);
   }
 
   private finish() {
@@ -797,10 +821,29 @@ export class Session {
       p = this.hero;
     setMusic();
     el('#notice').hidden = true;
+    if (!p) {
+      cue('victory');
+      const closing = this.observer?.narrator.current;
+      dialog(
+        `<div class="overline">${mapName} · ${clock(g.tick)}</div>
+        <h2>${teamNames[g.winner]} wins</h2>
+        <div class="resultScore">
+          <div>${teamNames[0]} kills<b>${kills(g, 0)}</b></div>
+          <div><img class="battleCrest" src="${import.meta.env.BASE_URL}crest.svg" alt=""></div>
+          <div>${teamNames[1]} kills<b>${kills(g, 1)}</b></div>
+        </div>
+        <p>${closing?.text}</p>
+        ${closing?.detail ? `<p>${closing.detail}</p>` : ''}
+        <div class="buttons"><button class="outlined" data-do="exit">Hero select</button>
+        <button class="gold" data-do="again">Watch again</button></div>`,
+        'results victory',
+      );
+      return;
+    }
     const win = g.winner === p.team;
-    const outcome = this.match.error ? 'interrupted' : win ? 'victory' : 'defeat';
+    const outcome = this.match?.error ? 'interrupted' : win ? 'victory' : 'defeat';
     if (outcome !== 'interrupted') cue(outcome);
-    const result = this.match.error ? 'Match ended' : win ? 'Victory' : 'Defeat';
+    const result = this.match?.error ? 'Match ended' : win ? 'Victory' : 'Defeat';
     const h = heroes[p.hero];
     const slots = Array.from({ length: SLOTS }, (_, i) =>
       p.items[i] === undefined ? '<i class="emptySlot"></i>' : itemIcon(p.items[i]),
@@ -813,7 +856,7 @@ export class Session {
       <div class="medal"><img src="${heroArt[p.hero].portrait}" alt="${h.name}"><b>${h.name} · Lv ${p.level}</b></div>
       <div>Enemy kills<b>${kills(g, 1 - p.team)}</b></div>
     </div>
-    <p>${this.match.error || 'The ' + (g.winner === 0 ? 'Ember' : 'Azure') + ' Nexus has been destroyed.'}</p>
+    <p>${this.match?.error || 'The ' + teamNames[1 - g.winner] + ' Nexus has been destroyed.'}</p>
     <div class="resultStats">
       <div>K / D / A<b>${p.kills} / ${p.deaths} / ${p.assists}</b></div>
       <div>Creep score<b>${p.cs}</b></div>
@@ -834,7 +877,9 @@ export class Session {
     this.accumulator = Math.min(this.accumulator + dt, STEP * 8);
     let changed = false;
     while (this.accumulator >= STEP) {
-      if (!this.match.advance(now)) {
+      if (!this.match) {
+        this.g.step({ tick: this.g.tick, orders: [], leavers: [] });
+      } else if (!this.match.advance(now)) {
         this.accumulator = Math.min(this.accumulator, STEP * 2);
         break;
       }
@@ -842,21 +887,26 @@ export class Session {
       const { events, center } = this.view.sync();
       if (!muted && !document.hidden) {
         const line = this.audio.tick(this.g, this.hero, events, center, playCombat);
-        if (line) speak(this.hero.hero, line);
+        if (line && this.hero) speak(this.hero.hero, line);
       }
       this.accumulator -= STEP;
       changed = true;
       if (this.g.winner !== -1) break;
     }
-    if (changed || this.match.waiting) this.hud();
-    if (this.g.winner !== -1 || this.match.error) this.finish();
+    if (changed || this.match?.waiting) this.hud();
+    if (this.g.winner !== -1 || this.match?.error) this.finish();
   }
 
   draw(now: number, dt: number) {
     this.advance(now);
     if (!this.pan) this.view.pointer(this.x, this.y);
-    el('#recenter').hidden = this.view.follow;
-    this.view.draw(this.paused || this.ended ? 0 : dt, this.accumulator / STEP);
+    if (this.observer) this.observer.camera(this.view.follow);
+    else el('#recenter').hidden = this.view.follow;
+    this.view.draw(
+      this.paused || this.ended ? 0 : dt,
+      this.accumulator / STEP,
+      this.observer?.narrator.focus,
+    );
   }
 
   destroy() {

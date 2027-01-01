@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 
 const load = async (path) => (await runnerImport(resolve('src/game', path))).module;
 const { Game } = await load('game.ts');
+const { teamNames } = await load('map.ts');
 const { lineup, HZ } = await load('commands.ts');
 const { heroIds, heroes } = await load('heroes.ts');
 
@@ -60,7 +61,7 @@ for (const mask of masks) {
   }
 }
 times.sort((a, b) => a - b);
-console.log('Wins by side (Azure, Ember)', wins);
+console.log(`Wins by side (${teamNames.join(', ')})`, wins);
 console.log('First tower lost by lane (top, mid, bottom)', towers);
 console.log(
   'Duration in minutes (min, median, max)',

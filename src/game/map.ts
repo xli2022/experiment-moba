@@ -1,10 +1,11 @@
 // One world unit = 100 integer simulation units = 100 League of Legends units.
 // Exact Summoner's Rift playable footprint (~14,800 x 14,800 LoL units; Riot 0..14,800 shifted by -7,400).
-// World +z points south. Team 0 (Azure/Blue) starts bottom-left (-6920, 6920),
-// Team 1 (Ember/Red) starts top-right (6920, -6920).
+// World +z points south. Team 0 (Blue) starts bottom-left (-6920, 6920),
+// Team 1 (Red) starts top-right (6920, -6920).
 // Lanes mirror across the river diagonal (x, z) <-> (z, x); jungle quadrants, pits,
 // base ramparts, base gates, alcoves, and brushes have exact 180-deg rotational symmetry (x, z) <-> (-x, -z).
 export const mapName = 'Pridefall Kingdom';
+export const teamNames = ['Blue', 'Red'] as const;
 export interface Point {
   x: number;
   z: number;

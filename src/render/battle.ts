@@ -141,7 +141,9 @@ export class BattleView {
   private ctx!: CanvasRenderingContext2D;
   private mini!: CanvasRenderingContext2D;
   private game!: Game;
-  private player!: Unit;
+  // Spectators see Blue on the left and Red on the right.
+  private player?: Unit;
+  private team = 0;
   private click?: Point;
   private pulse = 0;
   private center = pt(0, 0);
@@ -174,21 +176,22 @@ export class BattleView {
     this.fog.minFilter = T.LinearFilter;
   }
 
-  start(game: Game, slot: number, overlay: HTMLCanvasElement, map: HTMLCanvasElement) {
+  start(game: Game, player: Unit | undefined, overlay: HTMLCanvasElement, map: HTMLCanvasElement) {
     this.game = game;
-    this.player = game.heroes[slot];
-    this.center = point(this.player);
+    this.player = player;
+    this.team = player?.team ?? 0;
+    this.center = point(player ?? game.cores[0]);
     this.follow = true;
     this.hover = this.aim = -1;
     this.range = false;
-    this.worldMap.factions.rotation.y = this.player.team * Math.PI;
+    this.worldMap.factions.rotation.y = this.team * Math.PI;
     this.renderer.toneMapping = T.NeutralToneMapping;
     this.renderer.toneMappingExposure = 1.14;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = T.PCFShadowMap;
     this.lastFog = -10;
     this.prevZoom = 0;
-    this.zoom = this.targetZoom = innerWidth < 730 ? 19 : 21.5;
+    this.zoom = this.targetZoom = player ? (innerWidth < 730 ? 19 : 21.5) : 28;
     this.ctx = overlay.getContext('2d')!;
     this.mini = map.getContext('2d')!;
     this.resize();
@@ -220,7 +223,7 @@ export class BattleView {
 
   private create(u: Unit): Visual {
     let root: T.Object3D, actor: Actor | undefined;
-    const side = u.team === this.player.team ? 0 : 1;
+    const side = u.team === this.team ? 0 : 1;
     if (u.kind === 'hero') {
       actor = new Actor(u.hero, true);
       root = actor.root;
@@ -305,7 +308,7 @@ export class BattleView {
       const v = this.visuals.get(u.id)!;
       v.moving = (v.prev.x - u.x) ** 2 + (v.prev.z - u.z) ** 2 > 16;
       v.prev = point(u);
-      const show = g.visible(this.player.team, u);
+      const show = !this.player || g.visible(this.team, u);
       v.trail?.update(u, g.tick, show && v.shown && !init);
       if (show) this.seen.add(u.id);
       if (
@@ -319,7 +322,14 @@ export class BattleView {
     }
     // A multiplayer worker keeps ticking even when background tabs stop drawing.
     this.effects = capture(this.effects, g, this.player, this.seen);
-    if (g.tick - this.lastFog >= 4) this.updateFog();
+    if (this.player && g.tick - this.lastFog >= 4) this.updateFog();
+    if (!this.player && init) {
+      // The same texture can still contain the previous match's fog.
+      const ctx = this.mist.getContext('2d')!;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.clearRect(0, 0, this.mist.width, this.mist.height);
+      this.fog.needsUpdate = true;
+    }
     return { events: this.effects, center: this.center };
   }
 
@@ -345,15 +355,15 @@ export class BattleView {
     };
 
     for (const u of this.game.units) {
-      if (u.team !== this.player.team || !u.alive) continue;
+      if (u.team !== this.team || !u.alive) continue;
       reveal(u.x, u.z, vision(u));
     }
     for (const z of this.game.zones) {
-      if ((z.kind === 'vision' || z.kind === 'shrine') && z.team === this.player.team)
+      if ((z.kind === 'vision' || z.kind === 'shrine') && z.team === this.team)
         reveal(z.x, z.z, z.radius);
     }
     for (const m of this.game.missiles) {
-      if (m.kind === 'hawk' && m.team === this.player.team) reveal(m.head.x, m.head.z, m.radius);
+      if (m.kind === 'hawk' && m.team === this.team) reveal(m.head.x, m.head.z, m.radius);
     }
     this.fog.needsUpdate = true;
   }
@@ -387,11 +397,12 @@ export class BattleView {
     this.pulse = 0;
   }
   pointer(x: number, y: number) {
+    if (!this.player) return;
     this.cursor = this.world(x, y);
     this.hover = -1;
     let min = Infinity;
     for (const u of this.game.units) {
-      if (!u.alive || u.stasis || u.team === this.player.team || !this.seen.has(u.id)) continue;
+      if (!u.alive || u.stasis || u.team === this.team || !this.seen.has(u.id)) continue;
       const a = this.project(u),
         b = this.project(u, heightOf(u));
       const dx = Math.abs(a.x - x),
@@ -476,7 +487,7 @@ export class BattleView {
     if (x < -75 || x > innerWidth + 75 || y < -30 || y > innerHeight + 60) return;
 
     const mine = u === this.player,
-      friendly = u.team === this.player.team,
+      friendly = u.team === this.team,
       neutral = u.kind === 'monster',
       hero = u.kind === 'hero';
     const isEpic = neutral && !!u.monsterKind && !!monsters[u.monsterKind].epic;
@@ -529,14 +540,16 @@ export class BattleView {
 
     if (neutral && (isLargeM || this.hover === u.id)) {
       // Exact LoL Smite execute marker on Large & Epic monster health bars!
-      const sDmg = smiteDamage(this.player, this.game.tick);
-      const smiteX = Math.min(w, (w * sDmg) / u.max);
-      if (u.hp <= sDmg) {
-        ctx.fillStyle = '#fff08a';
-        ctx.fillRect(left, top, (w * u.hp) / u.max, h);
+      if (this.player) {
+        const sDmg = smiteDamage(this.player, this.game.tick);
+        const smiteX = Math.min(w, (w * sDmg) / u.max);
+        if (u.hp <= sDmg) {
+          ctx.fillStyle = '#fff08a';
+          ctx.fillRect(left, top, (w * u.hp) / u.max, h);
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(left + smiteX - 1, top - 1, 2, h + 2);
       }
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(left + smiteX - 1, top - 1, 2, h + 2);
       if (u.patience < 100 || u.resetting) {
         ctx.fillStyle = '#07141f';
         ctx.fillRect(left, top + h + 2, w, 3);
@@ -554,7 +567,7 @@ export class BattleView {
       }
     }
 
-    if (!friendly && u.kind === 'minion') {
+    if (this.player && !friendly && u.kind === 'minion') {
       const damage = this.game.lastHitDamage(this.player, u);
       const window = Math.min(w, (w * damage) / u.max);
       if ((w * u.hp) / u.max <= window) {
@@ -632,14 +645,14 @@ export class BattleView {
         ctx.lineTo(x, y0 + 1);
         ctx.fill();
       }
-    } else if (!friendly && u.structure && this.game.locked(u)) {
+    } else if (this.player && !friendly && u.structure && this.game.locked(u)) {
       this.text('Invulnerable', x, y - 6, 11, gold);
     }
   }
 
   private preview() {
     const p = this.player;
-    if (!p.alive) return;
+    if (!p?.alive) return;
     const target = this.seen.has(this.hover) ? this.game.get(this.hover) : undefined;
     if (target) {
       this.ring(target, target.radius / 100 + 0.34, '#ff664c', '#ff352123', 2.4);
@@ -694,7 +707,7 @@ export class BattleView {
     const skill = heroes[u.hero].skills[index];
     const castMs = u.casting.castMs ?? skill.castMs;
     const t = sat((now - u.attackAt) / Math.max(1, Math.round(castMs / STEP)));
-    const color = u.team !== this.player.team ? '#ff806a' : '#94f9ff';
+    const color = u.team !== this.team ? '#ff806a' : '#94f9ff';
     const target = this.seen.has(targetId) ? this.game.get(targetId) : undefined;
     const to = target ?? b;
     const hawk = u.hero === 'fee' && index === 2;
@@ -705,7 +718,7 @@ export class BattleView {
         : leifE
           ? towards(a, to, skill.range, true)
           : to;
-    this.ctx.globalAlpha = u === this.player ? 1 : u.team === this.player.team ? 0.54 : 0.86;
+    this.ctx.globalAlpha = u === this.player ? 1 : u.team === this.team ? 0.54 : 0.86;
     guide(
       this.ctx,
       this.project(a),
@@ -731,13 +744,13 @@ export class BattleView {
     const f = this.magic;
     const g = this.game;
     const p = this.player;
-    const marked = g.get(p.markTarget);
-    if (marked?.alive && p.markUntil > g.tick && this.seen.has(marked.id))
+    const marked = p && g.get(p.markTarget);
+    if (p && marked?.alive && p.markUntil > g.tick && this.seen.has(marked.id))
       mark(f, marked, now / HZ);
     for (const m of g.missiles) {
       if (!this.inView(world(m.head), 8)) continue;
-      if (m.team !== p.team && !g.hasVision(p.team, m.head)) continue;
-      projectile(f, m, now, now - g.tick, m.team !== p.team);
+      if (p && m.team !== this.team && !g.hasVision(this.team, m.head)) continue;
+      projectile(f, m, now, now - g.tick, m.team !== this.team);
     }
     for (const e of this.effects) {
       const t = phase(e, now);
@@ -769,9 +782,9 @@ export class BattleView {
     for (const e of this.effects) {
       const t = phase(e, now);
       if (t >= 1) continue;
-      const mine = e.to === this.player.id;
+      const mine = e.to === this.player?.id;
       const damage = e.kind === 'hit';
-      if (damage && !mine && e.from !== this.player.id) continue;
+      if (damage && !mine && e.from !== this.player?.id) continue;
       const heal = e.kind === 'heal' && e.value > 0;
       if (!damage && !heal && e.kind !== 'gold' && e.kind !== 'plate') continue;
       const b = this.project(e.b, 1);
@@ -809,19 +822,20 @@ export class BattleView {
     ctx.globalAlpha = 1;
   }
 
-  draw(dt: number, fraction = 0) {
+  draw(dt: number, fraction = 0, subject?: Point) {
     const now = this.game.tick + Math.min(1, fraction);
     this.time += dt;
     this.pulse += dt;
     this.worldMap.update(this.time);
     const p = this.player;
-    if (this.follow) {
+    const targetPoint = p ?? subject;
+    if (this.follow && targetPoint) {
       const a =
-        Math.abs(p.x - this.center.x) + Math.abs(p.z - this.center.z) > 1700
+        Math.abs(targetPoint.x - this.center.x) + Math.abs(targetPoint.z - this.center.z) > 1700
           ? 1
           : 1 - Math.exp(-12 * dt);
-      this.center.x += (p.x - this.center.x) * a;
-      this.center.z += (p.z - this.center.z) * a;
+      this.center.x += (targetPoint.x - this.center.x) * a;
+      this.center.z += (targetPoint.z - this.center.z) * a;
     }
     const gap = this.targetZoom - this.zoom;
     if (gap !== 0 && dt > 0) {
@@ -884,6 +898,7 @@ export class BattleView {
         orbit.rotation.set(0.44, this.time * 0.54, 0.16, 'YXZ');
         const loc = this.project(u, gem.position.y * m.scale.y);
         if (
+          p &&
           u.kind === 'tower' &&
           p.team !== u.team &&
           Math.hypot(p.x - u.x, p.z - u.z) < u.range + u.radius + 320
@@ -906,7 +921,7 @@ export class BattleView {
           loc.x,
           loc.y,
           this.scale * m.scale.y * 1.26,
-          teamColors[u.team === p.team ? 0 : 1],
+          teamColors[u.team === this.team ? 0 : 1],
         );
         ctx.globalAlpha = 1;
         ctx.globalCompositeOperation = 'source-over';
@@ -961,7 +976,7 @@ export class BattleView {
 
     this.spells(now);
     this.renderer.render(this.scene, this.camera);
-    if (p.hp < p.max * 0.42) {
+    if (p && p.hp < p.max * 0.42) {
       const gradient = ctx.createRadialGradient(
         innerWidth / 2,
         innerHeight / 2,
@@ -979,7 +994,7 @@ export class BattleView {
     this.combatText(now);
     for (const u of this.game.units) if (u.kind !== 'hero') this.label(u, now);
     for (const u of this.game.heroes) if (u !== p) this.label(u, now);
-    this.label(p, now);
+    if (p) this.label(p, now);
     this.chart.draw(
       this.mini,
       this.game,

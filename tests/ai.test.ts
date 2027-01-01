@@ -231,7 +231,7 @@ it('plays Efrigid (Lissandra) smartly: self-R stasis at low HP, Q shatter throug
   for (let i = 0; i < 35; i++) {
     const prevX = liss.x;
     step(g);
-    if (prevX - liss.x > 180) blinked = true; // Instant teleport toward Azure base (-x, +z)!
+    if (prevX - liss.x > 180) blinked = true; // Instant teleport toward Blue base (-x, +z)!
   }
   expect(blinked).toBe(true);
 
@@ -289,12 +289,12 @@ it('plays Fee (Ashe) smartly: scouts vanished enemies with Hawkshot and lands cr
 
 it('rotates bots to defend threatened allied Nexus/Inhibitor in macro base emergency', () => {
   const g = new Game();
-  // Put an enemy hero right beside Azure Nexus and simulate a hit on Azure Core
-  const raider = g.heroes[6]; // Enemy Lancelot (team 1)
+  // Put an enemy hero right beside Blue Nexus and simulate a hit on Blue Core
+  const raider = g.heroes[6]; // Enemy Leif (team 1)
   Object.assign(raider, { x: bases[0].x + 350, z: bases[0].z - 350 });
   g.cores[0].lastHit = g.tick;
 
-  // Place Azure bots out in lanes so macro planner must pull defenders back!
+  // Place Blue bots out in lanes so macro planner must pull defenders back!
   Object.assign(g.heroes[0], { x: 3000, z: 6200 });
   Object.assign(g.heroes[1], { x: -6200, z: -1000 });
   Object.assign(g.heroes[4], { x: 0, z: 0 });
@@ -575,7 +575,7 @@ it('never freezes staring at an under-tower enemy or ping-pongs at untanked enem
   // 1) Under-tower enemy + active nearby enemy: bot must engage the reachable enemy instead of freezing!
   const g = duelSetup();
   const hogan = g.heroes[8]; // Team 1 Hogan (Jungler)
-  const underTowerFoe = g.heroes[3]; // Team 0 Masamune standing under Azure Mid T1
+  const underTowerFoe = g.heroes[3]; // Team 0 Masamune standing under Blue Mid T1
   const nearbyFoe = g.heroes[4]; // Team 0 Efrigid standing right beside Hogan outside turret
   const blueMidT1 = g.towers.find((t) => t.team === 0 && t.lane === 1 && t.tier === 1)!;
   Object.assign(underTowerFoe, { x: blueMidT1.x + 120, z: blueMidT1.z - 120, hp: underTowerFoe.max });

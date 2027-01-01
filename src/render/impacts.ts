@@ -37,8 +37,9 @@ export const phase = (e: Animation, now: number) => sat((now - e.start) / (HZ * 
 
 // Sample combat events once per simulation tick. The renderer never schedules
 // gameplay and can skip drawing while a background match continues.
-export function capture(active: Animation[], g: Game, player: Unit, seen: Set<number>) {
+export function capture(active: Animation[], g: Game, player: Unit | undefined, seen: Set<number>) {
   const kept = active.filter((e) => phase(e, g.tick) < 1);
+  const team = player?.team ?? 0;
   for (const e of g.effects) {
     const from = g.get(e.from);
     const hero = from?.kind === 'hero' ? from.hero : undefined;
@@ -46,7 +47,7 @@ export function capture(active: Animation[], g: Game, player: Unit, seen: Set<nu
       e.kind === 'cast' &&
       !!e.landing &&
       !(hero === 'leif' && e.value === 3) &&
-      g.hasVision(player.team, e.b);
+      (!player || g.hasVision(player.team, e.b));
     if (!visibleLanding) {
       if (!seen.has(e.from) && !seen.has(e.to)) continue;
       // Show the impact on a visible ally without drawing a path back into fog.
@@ -54,7 +55,7 @@ export function capture(active: Animation[], g: Game, player: Unit, seen: Set<nu
     }
     if (e.kind === 'buy' || e.kind === 'sell' || e.kind === 'blocked' || e.kind === 'inhib')
       continue;
-    if (e.kind === 'gold' && player.id !== e.from) continue;
+    if (e.kind === 'gold' && player?.id !== e.from) continue;
     const target = g.get(e.to),
       victim = target?.kind;
     if (e.kind === 'spin' && e.value === 325) continue;
@@ -76,8 +77,8 @@ export function capture(active: Animation[], g: Game, player: Unit, seen: Set<nu
       monster: from?.monsterKind,
       source: from?.kind,
       victim,
-      ally: from?.team === player.team,
-      friendlyVictim: target?.team === player.team,
+      ally: from?.team === team,
+      friendlyVictim: target?.team === team,
       flurry: !!from?.qActive,
       landing,
       duration,

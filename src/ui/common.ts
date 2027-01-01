@@ -4,6 +4,7 @@ import { heroes, keys, skillText, rankLimit, unlockLevel, type HeroId } from '..
 import { icon } from './icons';
 
 export const el = <E extends HTMLElement = HTMLElement>(s: string) => document.querySelector<E>(s)!;
+export { clock } from './matchTime';
 export const modal = el('#modal');
 export const tip = el('#tip');
 export const close = `<button class="plain close" aria-label="Close" data-do="close">${icon('close')}</button>`;

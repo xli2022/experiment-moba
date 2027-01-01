@@ -1,5 +1,10 @@
 import bankUrl from '../../assets/audio/battle.mp3';
 import voiceUrl from '../../assets/audio/hero-voices.mp3';
+import commentaryUrl from '../../assets/audio/commentary.mp3';
+import analystUrl from '../../assets/audio/commentary-analyst.mp3';
+import playsUrl from '../../assets/audio/commentary-plays.mp3';
+import liveUrl from '../../assets/audio/commentary-live.mp3';
+import type { Track, RecordedCall } from './spoken';
 import mapUrl from '../../assets/audio/world1-map.mp3';
 import battleUrl from '../../assets/audio/world1-battle.mp3';
 import type { HeroId } from '../game/heroes';
@@ -79,6 +84,7 @@ type Voice = Playback & {
 };
 export class Mixer {
   readonly bus: DynamicsCompressorNode;
+  private output: GainNode;
   private voices = new Set<Voice>();
   private line?: Playback;
   constructor(private ctx: BaseAudioContext) {
@@ -88,9 +94,17 @@ export class Mixer {
     this.bus.ratio.value = 5;
     this.bus.attack.value = 0.004;
     this.bus.release.value = 0.17;
-    const output = ctx.createGain();
-    output.gain.value = 0.82;
-    this.bus.connect(output).connect(ctx.destination);
+    this.output = ctx.createGain();
+    this.output.gain.value = 0.82;
+    this.bus.connect(this.output).connect(ctx.destination);
+  }
+
+  duck(active: boolean) {
+    this.output.gain.setTargetAtTime(
+      active ? 0.45 : 0.82,
+      this.ctx.currentTime,
+      active ? 0.035 : 0.18,
+    );
   }
 
   private fade(v: Voice, now: number) {
@@ -165,6 +179,171 @@ export class Mixer {
       this.voices.delete(voice);
     };
     source.start(at, offset / sampleRate, length / sampleRate);
+  }
+}
+
+// Look for the first short dip between words, up to 120 ms ahead. If
+// the speaker is still talking, use the quietest spot in that window.
+function handoffDelay(buffer: AudioBuffer, position: number) {
+  const samples = buffer.getChannelData(0);
+  const rate = buffer.sampleRate;
+  const stride = Math.round(0.01 * rate);
+  let best = Infinity,
+    delay = 0;
+  for (let step = 0; step <= 12; step++) {
+    const start = Math.max(0, Math.floor(position * rate) + step * stride);
+    const end = Math.min(samples.length, start + 2 * stride);
+    let energy = 0;
+    for (let i = start; i < end; i++) energy += samples[i] * samples[i];
+    if (energy < best) {
+      best = energy;
+      delay = step * 0.01;
+      if (energy < 0.0004 * (end - start)) break;
+    }
+  }
+  return delay;
+}
+
+// Only observers load these recordings. Its own channel lets the final call finish
+// when the results screen stops the battle music and clears combat sounds.
+export class CommentaryAudio {
+  private banks = {
+    original: new Bank(commentaryUrl),
+    analyst: new Bank(analystUrl),
+    plays: new Bank(playsUrl),
+    live: new Bank(liveUrl),
+  };
+  private loading?: Record<Track, Promise<void>>;
+  private current?: Playback & { end: number; offset: number };
+  private outgoing?: Playback;
+  private request = 0;
+
+  private render(ctx: AudioContext, call: RecordedCall) {
+    const { parts, duration } = call.speech;
+    const first = parts[0];
+    const buffer = this.banks[first.track].buffer;
+    if (!buffer) return;
+    if (parts.length === 1) {
+      if (first.start + first.seconds > buffer.duration + 0.02) return;
+      return {
+        buffer,
+        offset: first.start,
+        length: first.seconds,
+        gain: this.gain(first.analyst, call.intensity ?? 0),
+      };
+    }
+    // Mix only this sentence. A cut stops the whole source, including
+    // numbers that would otherwise play over the incoming reaction.
+    const rate = buffer.sampleRate;
+    const mix = ctx.createBuffer(1, Math.ceil(duration * rate) + parts.length, rate);
+    const out = mix.getChannelData(0);
+    let at = 0;
+    for (const piece of parts) {
+      const bank = this.banks[piece.track].buffer;
+      if (!bank || bank.sampleRate !== rate || piece.start + piece.seconds > bank.duration + 0.02)
+        return;
+      const start = Math.round(piece.start * rate);
+      const n = Math.round(piece.seconds * rate);
+      const src = bank.getChannelData(0).subarray(start, start + n);
+      const scale = this.gain(piece.analyst, call.intensity ?? 0);
+      const index = Math.round(at * rate);
+      for (let i = 0; i < src.length; i++) out[index + i] = src[i] * scale;
+      at += piece.seconds + piece.pause;
+    }
+    return { buffer: mix, offset: 0, length: duration, gain: 1 };
+  }
+
+  private gain(analyst: boolean, intensity: number) {
+    return analyst ? 0.94 + intensity * 0.02 : 0.8 + intensity * 0.04;
+  }
+
+  async play(call: RecordedCall, unavailable: () => void) {
+    const ticket = ++this.request;
+    const requestedAt = performance.now();
+    const ctx = context;
+    const mix = mixer;
+    if (!ctx || !mix) return unavailable();
+    // Decode the mono speech banks at 16 kHz to limit memory use.
+    // Begin with the opening take while the other voices load in parallel.
+    if (!this.loading) {
+      const decoder = window.OfflineAudioContext ? new OfflineAudioContext(1, 1, 16000) : ctx;
+      this.loading = {
+        original: this.banks.original.load(decoder),
+        analyst: this.banks.analyst.load(decoder),
+        plays: this.banks.plays.load(decoder),
+        live: this.banks.live.load(decoder),
+      };
+    }
+    const loading = this.loading;
+    await Promise.all(call.speech.parts.map((p) => loading[p.track]));
+    if (ticket !== this.request || performance.now() - requestedAt > 3500) return;
+    // The game clock and the audio device can differ by a few frames.
+    // Let the last words land, including on the cut to the victory screen.
+    const previous = this.current;
+    if (
+      previous &&
+      !call.interrupt &&
+      previous.end - ctx.currentTime <= (call.title === 'Victory' ? 2.5 : 1)
+    ) {
+      await new Promise<void>((resolve) =>
+        previous.source.addEventListener('ended', () => resolve(), { once: true }),
+      );
+    }
+    if (ticket !== this.request || muted || paused || document.hidden) return;
+    let at = ctx.currentTime;
+    if (previous && previous === this.current && call.interrupt) {
+      if (previous.source.buffer) at += handoffDelay(previous.source.buffer, at + previous.offset);
+      // Leave a trace of the outgoing voice under the new speaker's first
+      // syllable. Keep the game mix ducked across the handoff.
+      this.outgoing = previous;
+      this.current = undefined;
+      const fader = previous.volume.gain;
+      fader.cancelScheduledValues(at);
+      fader.setTargetAtTime(0, at + 0.015, 0.052);
+      previous.source.stop(at + 0.21);
+    } else this.fade();
+    const take = this.render(ctx, call);
+    if (!take || ctx.state !== 'running') {
+      mix.duck(false);
+      return unavailable();
+    }
+    const { buffer, offset: start, length } = take;
+    const source = ctx.createBufferSource();
+    const volume = ctx.createGain();
+    source.buffer = buffer;
+    source.connect(volume).connect(ctx.destination);
+    volume.gain.value = take.gain;
+    this.current = { source, volume, end: at + length, offset: start - at };
+    source.onended = () => {
+      source.disconnect();
+      volume.disconnect();
+      if (this.outgoing?.source === source) this.outgoing = undefined;
+      if (this.current?.source !== source) return;
+      this.current = undefined;
+      mix.duck(false);
+    };
+    mix.duck(true);
+    source.start(at, start, length);
+  }
+
+  stop() {
+    this.request++;
+    this.fade();
+  }
+
+  private fade() {
+    if (this.outgoing) {
+      fadeOut(this.outgoing, this.outgoing.source.context.currentTime);
+      this.outgoing = undefined;
+    }
+    if (!this.current) return;
+    fadeOut(this.current, this.current.source.context.currentTime);
+    this.current = undefined;
+    mixer?.duck(false);
+  }
+
+  dispose() {
+    for (const bank of Object.values(this.banks)) bank.dispose();
   }
 }
 
