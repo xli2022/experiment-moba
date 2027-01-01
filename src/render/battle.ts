@@ -922,7 +922,8 @@ export class BattleView {
               before ? phase * contact : contact + phase * (1 - contact),
               v.attack !== u.attackAt,
             );
-          } else v.actor.play(v.moving ? 'move' : 'idle', v.moving ? u.moveSpeed / 300 : 1);
+          } else if (v.moving) v.actor.move(u.moveSpeed);
+          else v.actor.play('idle');
           if (u.stasis === 0) v.actor.mixer.update(dt);
           v.attack = u.attackAt;
           if (u.alive)

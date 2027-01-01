@@ -26,7 +26,7 @@ export async function loadHeroes(progress: (loaded: number, total: number) => vo
     }),
   );
 }
-type Action = 'idle' | 'move' | 'attack' | 'die';
+type Action = 'idle' | 'move' | 'walk' | 'run' | 'attack' | 'die';
 export class Actor {
   root = new T.Group();
   mixer: T.AnimationMixer;
@@ -74,7 +74,11 @@ export class Actor {
   }
   play(name: Action, rate = 1, restart = false) {
     const a = this.actions[name] ?? this.actions.idle;
-    if (!a || (!restart && a === this.current)) return;
+    if (!a) return;
+    if (!restart && a === this.current) {
+      if (a.timeScale !== rate) a.setEffectiveTimeScale(rate);
+      return;
+    }
     const once = name === 'die' || name === 'attack';
     a.clampWhenFinished = once;
     a.setLoop(once ? T.LoopOnce : T.LoopRepeat, once ? 1 : Infinity);
@@ -82,6 +86,12 @@ export class Actor {
     a.reset().setEffectiveTimeScale(rate).setEffectiveWeight(1).play();
     if (this.current && a !== this.current) a.fadeIn(0.12);
     this.current = a;
+  }
+  move(speed: number) {
+    // Upgraded boots bring even the slowest hero to 370. The shorter run
+    // cycle needs a lower playback rate to keep the change in cadence small.
+    if (this.actions.run && speed >= 370) this.play('run', speed / 450);
+    else this.play(this.actions.walk ? 'walk' : 'move', speed / 300);
   }
   // Sample the supplied clip at the simulation's release pose. Slow renders
   // and attack-speed changes must never move a weapon strike past its hit.

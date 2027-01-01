@@ -8,7 +8,7 @@ import { attunement } from './attunement';
 const portraitHeight: Record<HeroId, number> = {
   fee: 4.99,
   lancelot: 5.84,
-  azura: 5.62,
+  azura: 5.25,
   masamune: 4.68,
   efrigid: 5.62,
 };
@@ -28,7 +28,8 @@ export class Gallery {
     for (const id of heroIds) {
       const actor = (this.actors[id] = new Actor(id));
       this.scene.add(actor.root);
-      // Give Efrigid's orbiting crystals some clearance at the top of the gallery.
+      // Keep the sword tip and orbiting crystals clear of the top of the gallery.
+      if (id === 'lancelot') actor.root.scale.setScalar(0.95);
       if (id === 'efrigid') actor.root.scale.setScalar(0.93);
       actor.mixer.update(0.6);
       actor.root.visible = false;
