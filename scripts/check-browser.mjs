@@ -12,9 +12,12 @@ const { lines } = (await runnerImport(resolve('src/ui/heroVoice.ts'))).module;
 
 // A local Nostr test relay handles only signaling. Game traffic still uses the
 // browser's actual RTCPeerConnection and Trystero data channels.
-async function signaling(context) {
-  const subs = new Map();
+async function signaling(context, subs, limited) {
   await context.routeWebSocket(/^wss:\/\//, (socket) => {
+    // The third player can only reach one backup relay. Lose its first
+    // message too, so discovery has to retry without another Join click.
+    if (limited && new URL(socket.url()).hostname !== 'relay.damus.io') return;
+    let dropFirst = limited;
     const filters = new Map();
     subs.set(socket, filters);
     socket.onClose(() => subs.delete(socket));
@@ -26,6 +29,10 @@ async function signaling(context) {
       } else if (type === 'CLOSE') filters.delete(arg);
       else if (type === 'EVENT') {
         socket.send(JSON.stringify(['OK', arg.id, true, '']));
+        if (dropFirst) {
+          dropFirst = false;
+          return;
+        }
         for (const [target, all] of subs) {
           if (target.url() !== socket.url()) continue;
           for (const [id, rs] of all) {
@@ -363,10 +370,17 @@ async function solo() {
   }
 }
 async function multiplayer(mode) {
-  const context = await browser.newContext({ viewport: { width: 1070, height: 676 } });
-  await signaling(context);
-  const pages = await Promise.all([context.newPage(), context.newPage()]);
-  const [host, guest] = pages;
+  const names = ['Ranger', 'Knight', 'Scout'];
+  const heroes = ['efrigid', 'azura', 'fee'];
+  const contexts = await Promise.all(
+    Array.from({ length: mode === 'online' ? names.length : 1 }, () =>
+      browser.newContext({ viewport: { width: 1070, height: 676 } }),
+    ),
+  );
+  const subs = new Map();
+  await Promise.all(contexts.map((context, i) => signaling(context, subs, i === 2)));
+  const pages = await Promise.all(names.map((_, i) => (contexts[i] ?? contexts[0]).newPage()));
+  const [host, guest, third] = pages;
   try {
     await Promise.all(
       pages.map(async (page, i) => {
@@ -383,19 +397,28 @@ async function multiplayer(mode) {
         else await page.click('#skipIntro');
         await page.waitForSelector('#intro', { state: 'detached' });
         await page.waitForSelector('#loader', { state: 'hidden' });
-        await page.click(i ? '[data-hero=azura]' : '[data-hero=efrigid]');
+        await page.click('[data-hero=' + heroes[i] + ']');
         await page.click('[data-do=rooms]');
         await page.click('#' + mode);
-        await page.fill('#player', i ? 'Knight' : 'Ranger');
+        await page.fill('#player', names[i]);
       }),
     );
     await host.click('#create');
     const code = (await host.locator('#copy').textContent()).trim();
     console.log(mode, 'created');
-    await guest.fill('#code', code);
-    await guest.click('#join');
-    await guest.waitForSelector('#swap');
+    const join = async (page) => {
+      await page.fill('#code', code);
+      await page.click('#join');
+      await page.waitForSelector('#swap, #notice:not([hidden])', { timeout: 42000 });
+      assert(await page.locator('#swap').count(), await page.locator('#notice').textContent());
+    };
+    await join(guest);
     await host.waitForSelector('.seat:has-text("Knight")');
+    await join(third);
+    await Promise.all(
+      pages.map((page) => page.waitForSelector('.room:has-text("3 / 10 players")')),
+    );
+    console.log(mode, 'all three players joined');
     await guest.click('#swap');
     await host.waitForSelector('.teams section:first-child .seat:has-text("Knight")');
     assert.equal(await host.locator('.seat img').count(), 10);
@@ -417,6 +440,8 @@ async function multiplayer(mode) {
     await host.mouse.move(875, 180);
     await host.keyboard.press('q');
     await guest.keyboard.press('w');
+    await third.mouse.move(875, 180);
+    await third.keyboard.press('e');
     await Promise.all(
       pages.map((page, i) => page.waitForSelector('[data-skill="' + i + '"].unavailable')),
     );
@@ -434,14 +459,16 @@ async function multiplayer(mode) {
       if (page === guest) await snap(page, 'scores');
       await page.keyboard.up('Tab');
     }
-    console.log(mode, 'both clients advanced past a checksum, inputs accepted');
+    console.log(mode, 'three clients advanced past a checksum, inputs accepted');
     await guest.keyboard.press('Escape');
     await guest.click('[data-do=leave]');
     await guest.click('[data-do=exit]');
     await guest.waitForSelector('#choices');
-    await host.keyboard.down('Tab');
-    await host.waitForSelector('.stat:has-text("Knight") small');
-    await host.keyboard.up('Tab');
+    for (const page of [host, third]) {
+      await page.keyboard.down('Tab');
+      await page.waitForSelector('.stat:has-text("Knight") small');
+      await page.keyboard.up('Tab');
+    }
     console.log(mode, 'guest replaced by AI');
     await host.keyboard.press('Escape');
     await host.click('[data-do=leave]');
@@ -450,7 +477,7 @@ async function multiplayer(mode) {
     await Promise.all(pages.map((p, i) => snap(p, mode + '-failed-' + i)));
     throw e;
   } finally {
-    await context.close();
+    await Promise.all(contexts.map((context) => context.close()));
   }
 }
 try {

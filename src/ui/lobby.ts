@@ -12,16 +12,17 @@ import { readPreference, savePreference } from './preferences';
 
 export class Lobby {
   room?: Room;
-  private request = 0;
+  private request?: AbortController;
   private connection: 'tabs' | 'online' = 'online';
   constructor(private play: (match: Lockstep) => void) {}
   close() {
-    this.request++;
+    this.request?.abort();
+    this.request = undefined;
     this.room?.close();
     this.room = undefined;
     dismiss();
   }
-  open(hero: HeroId) {
+  open(hero: HeroId, roomCode = '') {
     dialog(
       `<div class="overline">${mapName}</div><h2>Multiplayer</h2>
    <p>Playing as <b>${heroes[hero].name}</b> &nbsp;·&nbsp; 5v5 with bot fill</p>
@@ -54,6 +55,7 @@ export class Lobby {
     const player = el<HTMLInputElement>('#player'),
       code = el<HTMLInputElement>('#code');
     player.value = readPreference('veilfall-name') || 'Player';
+    code.value = roomCode;
     const enter = (create: boolean) => {
       const name = player.value.trim(),
         key = code.value.trim().toUpperCase();
@@ -75,19 +77,22 @@ export class Lobby {
     };
   }
   private async connect(code: string, create: boolean, name: string, hero: HeroId) {
-    const request = ++this.request;
+    this.request?.abort();
+    this.request = new AbortController();
+    const { signal } = this.request;
+    el('#notice').hidden = true;
     dialog(
       `<h2>${create ? 'Creating' : 'Joining'} room</h2><div class="roomCode">${code}</div><p>${this.connection === 'online' ? 'Finding peers via WebRTC…' : 'Finding local tabs…'}</p><button class="outlined" data-do="close">Cancel</button>`,
     );
     const error = (s: string) => {
-      if (this.request !== request) return;
+      if (signal.aborted) return;
       this.close();
-      this.open(hero);
+      this.open(hero, create ? '' : code);
       notice(s);
     };
     try {
-      const link = this.connection === 'tabs' ? tabs(code) : await online(code);
-      if (this.request !== request) {
+      const link = this.connection === 'tabs' ? tabs(code) : await online(code, create, signal);
+      if (signal.aborted) {
         link.close();
         return;
       }

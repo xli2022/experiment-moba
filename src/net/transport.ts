@@ -6,6 +6,7 @@ export interface Transport {
   id: string;
   send: (data: unknown, to?: string) => void;
   receive: (from: string, data: unknown) => void;
+  joined?: (peer: string) => void;
   left: (peer: string) => void;
   close: () => void;
 }
@@ -32,9 +33,37 @@ export function tabs(code: string): Transport {
   };
   return transport;
 }
-export async function online(code: string): Promise<Transport> {
+// Use the same relays on every device. Several of the defaults selected for
+// this app ID are unreachable or reject Trystero's ephemeral Nostr events.
+const discoveryRelays = [
+  'wss://bucket.coracle.social',
+  'wss://relay2.angor.io',
+  'wss://relay.damus.io',
+  'wss://nos.lol',
+  'wss://relay.froth.zone',
+];
+
+// Trystero returns the cached room for a code until its async leave completes.
+const leaving = new Map<string, Promise<void>>();
+
+export async function online(
+  code: string,
+  hosting: boolean,
+  signal?: AbortSignal,
+): Promise<Transport> {
   const { joinRoom, selfId } = await import('trystero/nostr');
-  const room = joinRoom({ appId: 'experiment-veilfall' }, code);
+  await leaving.get(code);
+  signal?.throwIfAborted();
+  const room = joinRoom(
+    {
+      appId: 'experiment-veilfall',
+      relayConfig: { urls: discoveryRelays },
+      // Only the host sequences turns. Passive guests discover the host
+      // without negotiating extra WebRTC connections with every other guest.
+      passive: !hosting,
+    },
+    code,
+  );
   // Trystero's default reliable ordered delivery lets the host sequence frames
   // once for all ten slots. A peer only needs a link to the host.
   const action = room.makeAction<string>('arena');
@@ -46,7 +75,13 @@ export async function online(code: string): Promise<Transport> {
       void action.send(JSON.stringify(data), to ? { target: to } : undefined).catch(() => {});
     },
     close() {
-      void room.leave().catch(() => {});
+      leaving.set(
+        code,
+        room
+          .leave()
+          .catch(() => {})
+          .finally(() => leaving.delete(code)),
+      );
     },
   };
   action.onMessage = (data, { peerId }) => {
@@ -59,6 +94,7 @@ export async function online(code: string): Promise<Transport> {
     }
     transport.receive(peerId, packet);
   };
+  room.onPeerJoin = (id) => transport.joined?.(id);
   room.onPeerLeave = (id) => transport.left(id);
   return transport;
 }

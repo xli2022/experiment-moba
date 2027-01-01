@@ -59,6 +59,10 @@ export class Room {
       this.players[0] = { id: link.id, hero, name, bot: false };
     }
     link.receive = (id, p) => this.receive(id, p);
+    link.joined = (id) => {
+      // The initial join can run before WebRTC has an open data channel.
+      if (!this.closed && !this.host) this.join(id);
+    };
     link.left = (id) => this.leave(id);
     this.timer = window.setInterval(() => this.heartbeat(), 1200);
     this.heartbeat();
@@ -68,6 +72,9 @@ export class Room {
   }
   get slot() {
     return this.players.findIndex((p) => p.id === this.link.id);
+  }
+  private join(to?: string) {
+    this.link.send({ type: 'join', version: PROTOCOL, name: this.name, hero: this.hero }, to);
   }
   private heartbeat() {
     if (this.match || this.closed) return;
@@ -80,10 +87,7 @@ export class Room {
         this.onError('Room unavailable. Check the code, connection type and host.');
         return;
       }
-      this.link.send(
-        { type: 'join', version: PROTOCOL, name: this.name, hero: this.hero },
-        this.host || undefined,
-      );
+      this.join(this.host || undefined);
     }
   }
   private publish() {
@@ -91,6 +95,7 @@ export class Room {
     this.link.send({ type: 'roster', version: PROTOCOL, players: this.players });
   }
   private leave(id: string) {
+    if (this.closed) return;
     if (this.match) {
       this.match.leave(id);
       return;
