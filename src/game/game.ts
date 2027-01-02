@@ -24,6 +24,7 @@ import {
   vision,
   troops,
   type Cast,
+  type Kind,
   type Troop,
 } from './units';
 export {
@@ -116,6 +117,7 @@ export type EffectKind =
   | 'blocked'
   | 'gold'
   | 'plate'
+  | 'heraldCharge'
   | 'inhib'
   | 'spin'
   | 'stasis'
@@ -126,11 +128,15 @@ export interface Effect {
   kind: EffectKind;
   from: number;
   to: number;
+  // Fallen minions and monsters leave the unit list before presentation.
+  source?: Kind;
+  victim?: Kind;
   a: Point;
   b: Point;
   value: number;
   dmgType?: DamageType;
   crit?: boolean;
+  revive?: boolean;
   landing?: boolean;
   primaryCast?: boolean; // First release of a spell, excluding echoes, recasts and passive effects.
 }
@@ -496,6 +502,8 @@ export class Game implements BotHost {
       kind,
       from: from.id,
       to: to.id,
+      source: from.kind,
+      victim: to.kind,
       value,
       a: pos(a),
       b: pos(b),
@@ -3900,7 +3908,7 @@ export class Game implements BotHost {
       u.heraldCharged = true;
       u.hp = Math.max(1, Math.round(u.hp * 0.65));
       this.dealDamage(u, v, 2000, 'true', { pure: true });
-      this.effect('plate', u, v, 2000);
+      this.effect('heraldCharge', u, v, 2000);
       return;
     }
 
@@ -4147,7 +4155,7 @@ export class Game implements BotHost {
         u.hp = Math.min(u.max, Math.max(u.hp, u.chronoReviveHp));
         if (gain > 0) {
           if (u.hero === 'hogan') needRebuild = true;
-          this.effect('heal', this.get(u.chronoFrom) ?? u, u, gain);
+          this.effect('heal', this.get(u.chronoFrom) ?? u, u, gain).revive = true;
         }
       }
       u.chronoReviveHp = 0;

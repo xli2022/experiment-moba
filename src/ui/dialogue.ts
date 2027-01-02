@@ -3,7 +3,7 @@ import type { Game, Unit } from '../game/game';
 import { near, teamNames } from '../game/map';
 import { commentary, recording, type Cue } from './commentaryBank';
 import { byTeam, health, matchup, location, reuseTicks, who } from './coverage';
-import { isAnalyst } from './spoken';
+import { isAnalyst, secondsFor } from './spoken';
 import type { Call } from './narration';
 
 type History = ReadonlyMap<Cue, number>;
@@ -178,7 +178,7 @@ export function nexusCall(
 // A question belongs to one play. If the play ends, let the next live
 // event speak instead of reading the second half of an old conversation.
 export function handoff(g: Game, current: Call, played: History): Call | undefined {
-  if (g.tick - current.tick > 5 * HZ) return;
+  if (g.tick - current.tick > (secondsFor(current) + 2.5) * HZ) return;
   const { cue, title, focus } = current;
   const { fresh, answer, call } = turn(g, current, played);
   if (
@@ -373,10 +373,14 @@ export function handoff(g: Game, current: Call, played: History): Call | undefin
   if (!take && title === 'Skirmish' && !analyst(cue)) {
     const prompts: Cue[] = [];
     if (duel && (fresh(edge) || fresh('stayShort'))) prompts.push('tradeAsk');
-    if (!duel && fresh('countHere')) prompts.push('crowdAsk');
+    if (!duel && (fresh('countHere') || fresh('frontRead'))) prompts.push('crowdAsk');
+    if (!duel && (fresh('sameRead') || fresh('frontRead'))) prompts.push('sameTarget');
     if ((ready || bothDown) && fresh('lookSpell')) prompts.push('spellCheck');
     if (fresh('swingRead')) prompts.push('swingAsk');
     if (fresh('splitRead')) prompts.push('splitAsk');
+    if (fresh('whoRead')) prompts.push('whoReady');
+    if (fresh('nextMove')) prompts.push('lookNext');
+    if (duel && fresh('still')) prompts.push('twoSide');
     const remaining = prompts.filter(fresh);
     if (
       remaining.length &&

@@ -218,8 +218,15 @@ it('implements Scuttle Speed Shrine, Dragon Soul -> Elder 20% execute, Rift Hera
   )!;
   const towerBefore = enemyTower.hp;
   Object.assign(allyHerald, { x: enemyTower.x - 140, z: enemyTower.z + 140 });
-  run(g, 25);
+  const impacts = [];
+  for (let i = 0; i < 25; i++) {
+    step(g);
+    for (const e of g.effects)
+      if (e.from === allyHerald.id && e.to === enemyTower.id) impacts.push(e.kind);
+  }
   expect(towerBefore - enemyTower.hp).toBeGreaterThanOrEqual(2000);
+  expect(impacts).toContain('heraldCharge');
+  expect(impacts).not.toContain('plate');
 
   // 3. Elemental Drakes -> 4th Drake grants permanent Dragon Soul & upgrades pit to Elder Dragon!
   const dragonCamp = g.camps.find((c) => c.type === 'dragon')!;

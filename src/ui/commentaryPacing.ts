@@ -2,7 +2,7 @@ import { HZ } from '../game/commands';
 import type { Game, Unit } from '../game/game';
 import { near, type Point } from '../game/map';
 import { commentary, recording, type Cue } from './commentaryBank';
-import { byTeam, health, reuseTicks } from './coverage';
+import { byTeam, health, reactionTicks, reuseTicks } from './coverage';
 import { isAnalyst, secondsFor } from './spoken';
 import { oldest } from './dialogue';
 import type { Call } from './narration';
@@ -24,7 +24,31 @@ export class FightPacing {
   private lastRecap = -Infinity;
   private peak?: { tick: number; at: Point };
 
-  constructor(private g: Game) {}
+  // Pick a beat once per line. Rerolling every tick would bias almost every
+  // pause toward the shortest possible gap.
+  private beat = 0;
+
+  constructor(
+    private g: Game,
+    private random = Math.random,
+  ) {}
+
+  pause(line: Call, incoming: number, answering: boolean) {
+    const r = this.beat;
+    // A new play can shorten the silence, even after a long analysis.
+    if (incoming >= 3) return 0.04 + 0.1 * r;
+    if (incoming === 2) return 0.07 + 0.14 * r;
+    const heat = line.intensity ?? 0;
+    if (!incoming && line.priority >= 3 && !this.level(line.focus)) return 0.32 + 0.9 * r;
+    if (heat === 3) return 0.06 + 0.24 * r;
+    if (heat === 2 || incoming === 1) return 0.1 + 0.36 * r;
+    if (answering || line.text.endsWith('?') || ['intro', 'opener', 'welcome'].includes(line.cue))
+      return 0.16 + 0.32 * r;
+    if (heat === 1) return 0.2 + 0.68 * r;
+    // Leave a little more room to take in a stat or a longer explanation.
+    const rest = secondsFor(line) >= 4 ? 0.38 : 0;
+    return 0.36 + rest + 1.64 * r * r;
+  }
 
   record(kind: Moment['kind'], actor: Unit, at: Point, victim?: Unit, damage = 0) {
     const { tick } = this.g;
@@ -109,7 +133,11 @@ export class FightPacing {
     const analyst = !isAnalyst(current);
     const choices = interruptions(event, analyst, heat);
     if (!analyst && choices.length && recording(event.cue) !== 'analyst') choices.push(event.cue);
-    const fresh = choices.filter((key) => tick - (played.get(key) ?? -Infinity) >= reuseTicks);
+    const fresh = choices.filter(
+      (key) =>
+        (recording(key) === 'analyst') === analyst &&
+        tick - (played.get(key) ?? -Infinity) >= reactionTicks,
+    );
     if (!fresh.length) return;
     const cue = oldest(played, fresh);
     this.lastBreak = tick;
@@ -143,6 +171,7 @@ export class FightPacing {
   }
 
   present(line: Call): Call {
+    this.beat = this.random();
     const local = this.level(line.focus);
     let intensity: Intensity = local;
     if (line.priority >= 4 || (line.title === 'Base defense' && line.priority > 0)) intensity = 3;
@@ -171,7 +200,8 @@ function interruptions(event: Call, analyst: boolean, heat: Intensity): Cue[] {
     case 'Turnaround':
       return analyst ? ['bigTurn'] : [cue];
     case 'Multi-kill':
-      if (cue === 'triple') return analyst ? ['threeNow'] : ['rushTriple'];
+      if (cue === 'triple' || (event.report?.kind === 'kill' && event.report.chain === 3))
+        return analyst ? ['threeNow'] : ['rushTriple'];
       if (cue === 'multi') return analyst ? ['nextDown'] : ['rushKill'];
       return analyst ? ['doubleNow'] : ['rushDouble'];
     case 'Kill streak':

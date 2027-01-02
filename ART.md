@@ -24,9 +24,11 @@ To rebuild these three files and the [voice offsets](src/ui/voiceBank.ts), run `
 
 ## Sound effects
 
-The Sound plugin generated a sequence of isolated fantasy combat effects. [The mono source](assets/audio/foley.flac) contains the recorded transients, including feathers, a hawk call, water, blades and rubble. [The sound design script](scripts/build-sounds.mjs) trims and layers them with original filtered noise, resonance, pitch sweeps and short reflections. Run `node scripts/build-sounds.mjs` with FFmpeg installed to update [the MP3 bank](assets/audio/battle.mp3) and [its sample offsets](src/ui/soundBank.ts). The regular game build uses the committed bank directly.
+The Sound plugin generated the [foley recordings](assets/audio/foley.flac), including feathers, a hawk call, water, blades and rubble. [The sound design script](scripts/build-sounds.mjs) layers these with plucked strings, resonators, filtered noise and short reflections. The bank has 102 effects across 158 takes. Each of the ten heroes has a distinct basic attack and four spell releases. Frequent sounds rotate through three takes with small pitch changes.
 
-[Combat sounds](src/ui/combatSound.ts) follow the same events as the spell effects. Recasts, pulses and landings have separate triggers. [The mixer](src/ui/sound.ts) pans and limits combat effects to 16 simultaneous sounds, with separate channels for speech and music. All three share the compressor and mute control.
+Run `node scripts/build-sounds.mjs` with FFmpeg on the path or set `FFMPEG` to the executable. It rebuilds [the MP3 bank](assets/audio/battle.mp3) and [its sample offsets](src/ui/soundBank.ts), checks the decoded length and tests every take for silent or overloaded audio and clicks at the edges. The regular game build uses the committed bank directly.
+
+[Combat sounds](src/ui/combatSound.ts) follow the camera, with separate cues for launches, impacts, recasts and landings. In a crowd, the player can hear both the strongest hit dealt and the strongest hit received. Nearby minions share a quieter layer. [The mixer](src/ui/sound.ts) pans projectiles, softens distant sounds and limits combat to 16 simultaneous voices. It protects warnings and takedowns, reduces battle volume under speech and keeps music and voices outside the battle compressor.
 
 ## Battlefield models
 

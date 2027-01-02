@@ -7,9 +7,15 @@ import { pt } from '../src/game/map';
 import { DashTrail, enchant, fields } from '../src/render/enchantments';
 import { capture, impact, phase, type Animation } from '../src/render/impacts';
 import { Radiance, world } from '../src/render/radiance';
-import { abilities, CombatSound, type SoundId } from '../src/ui/combatSound';
+import {
+  abilities,
+  attacks,
+  CombatSound,
+  type PlaySound,
+  type SoundId,
+} from '../src/ui/combatSound';
 import { lines, nextLine, type VoiceCue } from '../src/ui/heroVoice';
-import { regions } from '../src/ui/soundBank';
+import { regions, sampleRate, variations } from '../src/ui/soundBank';
 import { voiceRegions } from '../src/ui/voiceBank';
 import { projectile } from '../src/render/spellArt';
 
@@ -91,16 +97,19 @@ it.each(heroIds)('renders all four %s abilities without changing the match', (he
       if (vertices(f) > 0) drew = true;
       expect(g.checksum()).toBe(hash);
     }
-    const hasLanding =
-      (hero === 'azura' && index === 0) ||
-      (hero === 'connie' && (index === 1 || index === 3)) ||
-      (hero === 'bolton' && index === 1);
-    expect(casts).toEqual(hasLanding ? [false, true] : [false]);
+    const landings: Record<string, SoundId> = {
+      note: 'flower',
+      rocket: 'touchdown',
+      buster: 'detonate',
+      eye: 'lightning',
+    };
+    const release = abilities[hero][index];
+    const landing = landings[release];
+    expect(casts).toEqual(landing ? [false, true] : [false]);
     expect(drew).toBe(true);
-    expect(cues.filter((id) => id === abilities[hero][index])).toHaveLength(1);
+    expect(cues.filter((id) => id === release)).toHaveLength(1);
     expect(spoken).toEqual(['cast']);
-    if (hero === 'azura' && index === 0)
-      expect(cues.indexOf('flower')).toBeGreaterThan(cues.indexOf('note'));
+    if (landing) expect(cues.indexOf(landing)).toBeGreaterThan(cues.indexOf(release));
   }
 });
 
@@ -168,6 +177,106 @@ it('hides unseen launches, shows a visible hit, and expires it without drawing',
   g.effects = [];
   g.tick += HZ;
   expect(capture(active, g, player, visible)).toHaveLength(0);
+});
+
+it('follows a visible arrow across the camera and keeps offscreen fights quiet', () => {
+  const { g, player, enemy } = duel('fee');
+  const shot = { from: player.id, to: enemy.id, a: pt(-600, 0), b: pt(1000, 0), value: 9 };
+  g.effects = [
+    { ...shot, kind: 'attack' },
+    { ...shot, kind: 'hit', value: 125 },
+    { ...shot, kind: 'fall' },
+  ];
+  const seen = new Set([player.id, enemy.id]);
+  const active = capture([], g, undefined, seen);
+  const calls: Parameters<PlaySound>[] = [];
+  const play: PlaySound = (...args) => calls.push(args);
+  const audio = new CombatSound();
+  audio.tick(g, undefined, active, pt(8000, 8000), play);
+  expect(calls).toHaveLength(0);
+  audio.tick(g, undefined, active, pt(0, 0), play);
+  expect(calls.map(([id]) => id)).toEqual(['bow', 'fallen', 'pierce']);
+  expect(calls[0][2]).toBeLessThan(0);
+  expect(calls[0][4]).toEqual({ seconds: 9 / HZ, pan: 1000 / 1500 });
+  expect(calls[2][2]).toBeGreaterThan(0);
+  expect(calls[2][5]).toBeCloseTo(1000 / 1500);
+
+  calls.length = 0;
+  const fog = capture([], g, player, new Set([player.id]));
+  new CombatSound().tick(g, player, fog, player, play);
+  expect(calls[0][4]).toBeUndefined();
+  expect(calls.map(([id]) => id)).not.toContain('pierce');
+});
+
+it('keeps the strongest outgoing hit and the return hit when a wave lands together', () => {
+  const { g, player, enemy } = duel('connie');
+  const hit = {
+    kind: 'hit' as const,
+    from: player.id,
+    to: enemy.id,
+    a: pt(0, 0),
+    b: pt(340, 0),
+    value: 40,
+  };
+  g.effects = [
+    hit,
+    { ...hit, from: enemy.id, to: player.id, a: hit.b, b: hit.a, value: 145 },
+    { ...hit, crit: true, value: 270 },
+    hit,
+  ];
+  const active = capture([], g, player, new Set([player.id, enemy.id]));
+  const sounds: SoundId[] = [];
+  const audio = new CombatSound();
+  audio.tick(g, player, active, player, (id) => sounds.push(id));
+  expect(sounds).toEqual(['critical', 'hurt']);
+  g.tick++;
+  audio.tick(g, player, active, player, (id) => sounds.push(id));
+  expect(sounds).toHaveLength(2);
+});
+
+it('pays a last-hit chime to the killer after the minion leaves the unit list', () => {
+  const { g, player } = duel('lancelot');
+  const step = () => g.step({ tick: g.tick, orders: [], leavers: [] });
+  g.nextWaveTick = 0;
+  step();
+  const target = g.units.find((u) => u.team === 1 && u.kind === 'minion')!;
+  Object.assign(target, { x: -120, z: 0, hp: 1, hold: true });
+  Object.assign(player, { winding: target.id, releaseAt: g.tick + 1 });
+  step();
+  expect(g.get(target.id)).toBeUndefined();
+  const seen = new Set(g.units.map((u) => u.id));
+  const hear = (listener?: typeof player) => {
+    const sounds: SoundId[] = [];
+    const active = capture([], g, listener, seen);
+    new CombatSound().tick(g, listener, active, player, (id) => sounds.push(id));
+    return sounds;
+  };
+  expect(hear(player)).toContain('coin');
+  expect(hear()).not.toContain('coin');
+});
+
+it('signals control once and distinguishes an item stasis from a timed revive', () => {
+  const { g, player } = duel('efrigid');
+  const audio = new CombatSound();
+  const seen = new Set([player.id]);
+  const effect = { from: player.id, to: player.id, a: pt(0, 0), b: pt(0, 0), value: 2 * HZ };
+  const hear = (tick: number, effects: Game['effects'] = []) => {
+    g.tick = tick;
+    g.effects = effects;
+    const sounds: SoundId[] = [];
+    audio.tick(g, player, capture([], g, player, seen), player, (id) => sounds.push(id));
+    return sounds;
+  };
+  player.root = HZ;
+  expect(hear(1)).toEqual(['bind']);
+  expect(hear(2)).toEqual([]);
+  player.root = 0;
+  expect(hear(HZ, [{ ...effect, kind: 'stasis' }])).toEqual(['stasis']);
+  expect(hear(3 * HZ, [{ ...effect, kind: 'heal', value: 200 }])).toEqual(['restore']);
+  // The listener may have missed the start of the stasis in fog of war.
+  Object.assign(player, { hp: 100, chronoReviveHp: 300, chronoReviveAt: g.tick + 1 });
+  g.step({ tick: g.tick, orders: [], leavers: [] });
+  expect(hear(g.tick, g.effects)).toEqual(['revive']);
 });
 
 it('only gives a critical hit a directional cut when the attacker was visible', () => {
@@ -362,15 +471,17 @@ it('keeps stationary and moving missile geometry finite and clears both meshes o
   expect(vertices(f)).toBe(0);
 });
 
-it('reserves a separate region for every original skill with silence between adjacent sounds', () => {
-  const originalHeroes = ['fee', 'lancelot', 'azura', 'masamune', 'efrigid'] as const;
-  const ids = Object.values(abilities).flat();
-  expect(new Set(originalHeroes.flatMap((h) => abilities[h])).size).toBe(20);
-  expect(new Set(ids).size).toBeGreaterThanOrEqual(20);
+it('gives each ability and weapon its own sound and separates every take with silence', () => {
+  const ids = [...Object.values(abilities).flat(), ...Object.values(attacks)];
+  expect(new Set(ids).size).toBe(heroIds.length * 5);
+  for (const attack of Object.values(attacks)) {
+    expect(variations).toHaveProperty(attack);
+  }
   for (const id of ids) expect(regions[id]).toBeDefined();
+  const clips = [...Object.values(regions), ...Object.values(variations).flat()];
   let end = 0;
-  for (const [start, length] of Object.values(regions)) {
-    expect(start).toBeGreaterThan(end);
+  for (const [start, length] of clips.sort((a, b) => a[0] - b[0])) {
+    expect(start - end).toBeGreaterThanOrEqual(0.06 * sampleRate);
     expect(length).toBeGreaterThan(0);
     end = start + length;
   }

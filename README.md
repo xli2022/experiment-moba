@@ -84,9 +84,11 @@ The minimap shows your planned route and marks your hero with a green ring and f
 
 ## Observe a match
 
-Choose **Observe** on the hero selection screen to watch a local 5v5 bot match. All ten heroes are visible across the map. Blue fields Fee, Lancelot, Azura, Masamune and Efrigid. Red fields Connie, Leif, Yan, Hogan and Bolton. The camera follows the action, and a live caption describes lane matchups, skirmishes, kills, objectives and the final push. **Watch again** starts a fresh game with new bot seat rotations. This mode runs locally and does not join a multiplayer room.
+Choose **Observe** on the hero selection screen to watch a local 5v5 bot match. The game randomly splits all ten heroes between Blue and Red. Each team gets a top laner, a mid laner, a jungler, a marksman and a support. **Watch again** draws a new matchup and shuffles starting positions. Each cycle covers all 16 team pairings in random order, counting a swap of team colors as the same pairing. The cycle resets when you reload the page.
 
-- Drag the field or minimap to pan. Use the wheel to zoom. Press **Space** or tap **Free camera** to resume automatic tracking.
+All ten heroes are visible across the map. The camera follows the action, and a live caption describes lane matchups, skirmishes, kills, objectives and the final push. This mode runs locally and does not join a multiplayer room.
+
+- The auto camera follows the subject of each call. It tracks moving heroes and shows where a kill happened, even if another fight is still going on. Drag the field or minimap to pan. Use the wheel to zoom. Press **Space** or tap **Free camera** to return to the current call.
 - Hold **Tab** for the scoreboard. **Esc** pauses the match and opens the menu.
 - The microphone button toggles the narrator independently of battle sounds. The speaker mutes everything. Captions stay on even when the browser cannot speak.
 
@@ -94,11 +96,13 @@ The [play-by-play commentator](src/ui/narration.ts) follows each fight from the 
 
 The casters keep a [history of each match](src/ui/matchHistory.ts), including plays that happened off camera. On a return to mid they can recall the score of the last fight there. They remember who took first blood, how those two heroes have fared against each other since, and how an individual’s kills, deaths, assists and farm have changed. [Storylines](src/ui/storylines.ts) follow a team back from a deficit of at least 1,200 gold or three kills once 30 seconds have passed. The analyst checks the facts again before answering. The casters say hero names, head-to-head scores, kill totals and individual stats out loud. Captions also show match times and supporting details. The closing call can revisit a Nexus defense, a gold deficit or the opening kill. **Watch again** starts a fresh history.
 
-The [broadcast pacing](src/ui/commentaryPacing.ts) follows the fight at the camera’s subject. Trades, damage, new fighters, ultimates and takedowns raise the intensity. As the action builds, the casters shorten the gaps between calls. Either voice can cut in for a decisive play. The mixer looks up to 120 ms ahead for a dip in the outgoing voice and fades it under the incoming reaction over 210 ms. Almost-finished lines and big results get time to land. The male commentator uses a quieter mix and a conversational delivery during ordinary play.
+The [casters vary their pauses](src/ui/commentaryPacing.ts) with the action. Questions get quick replies. Longer explanations get room to breathe during quiet stretches. A new fight can shorten a pause, and either voice can cut in for a decisive play. During the same fight the mixer looks up to 120 ms ahead for a dip in the outgoing voice and fades it under the incoming reaction over 210 ms. When the camera cuts to a different lane, the old voice fades immediately.
 
 The two voices use [995 full lines](src/ui/commentaryBank.ts) and [668 additional calls and phrases](src/ui/liveBank.ts) recorded with Sound. The [live commentary](src/ui/spoken.ts) reads the current score and player stats when a line starts. For example, the host can name both heroes in a rematch and the analyst can answer with the score between them. A player spotlight can include kills, deaths and assists. Farm comparisons match heroes by lane and role, so a marksman’s last hits are compared with the other marksman’s. At the end of the game, the commentators distinguish the kill leader from the team that won. Each line plays as a single clip so a cut also stops any remaining numbers.
 
-Only observers with voice enabled load the four commentary MP3 files (about 30.2 MB total). The game selects recorded takes in real time and lowers battle audio while someone speaks. It favors unheard lines and avoids repeating the same call for 130 seconds when there are alternatives. A decisive event such as a multi-kill can still be called when all matching lines have been heard recently. Each entry lists a start time, duration in seconds and matching caption. If the audio is unavailable, the [observer](src/ui/observer.ts) tries the browser’s speech synthesis and keeps captions on. No API key or narration server is required.
+The cast can recap a local fight, call out the gold earned from a shutdown, or point out a player’s fifth kill, tenth assist or hundredth last hit. The game remembers the exact wording of these live calls for the match. For routine commentary it favors recordings the audience hasn’t heard in the past 30 minutes. Urgent reactions and changing stats can return sooner. Decisive events still get a call even if the casters have used every matching line.
+
+Only observers with voice enabled load the four commentary MP3 files (about 30.2 MB total). The game lowers battle audio while someone speaks. If the audio is unavailable, the [observer](src/ui/observer.ts) tries the browser’s speech synthesis and keeps captions on. No API key or narration server is required.
 
 ## Multiplayer
 

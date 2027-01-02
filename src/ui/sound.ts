@@ -11,7 +11,7 @@ import type { HeroId } from '../game/heroes';
 import type { SoundId, PlaySound, Travel } from './combatSound';
 import { nextLine, type VoiceCue } from './heroVoice';
 import { readPreference, savePreference } from './preferences';
-import { regions, sampleRate } from './soundBank';
+import { regions, sampleRate, variations } from './soundBank';
 import { voiceRate } from './voiceBank';
 
 export let muted = readPreference('veilfall-muted') === 'true';
@@ -86,9 +86,27 @@ type Voice = Playback & {
   end: number;
   id: SoundId;
 };
+// These communicate a match result or an immediate threat. They stay
+// intelligible even when a whole team casts at once.
+const foreground = new Set<SoundId>([
+  'alarm',
+  'death',
+  'kill',
+  'revive',
+  'dragon',
+  'void',
+  'victory',
+  'defeat',
+]);
+type Region = readonly [number, number];
+const takes: Partial<Record<SoundId, readonly Region[]>> = variations;
+
 export class Mixer {
   readonly bus: DynamicsCompressorNode;
   private output: GainNode;
+  private field: GainNode;
+  private distant: BiquadFilterNode;
+  private nextTake = new Map<SoundId, number>();
   private voices = new Set<Voice>();
   private line?: Playback;
   constructor(private ctx: BaseAudioContext) {
@@ -101,6 +119,23 @@ export class Mixer {
     this.output = ctx.createGain();
     this.output.gain.value = 0.82;
     this.bus.connect(this.output).connect(ctx.destination);
+
+    // Compress the battlefield independently so a burst of overlapping
+    // attacks doesn't pull the hero voice or music down with it.
+    const battle = ctx.createDynamicsCompressor();
+    battle.threshold.value = -20;
+    battle.knee.value = 8;
+    battle.ratio.value = 3;
+    battle.attack.value = 0.009;
+    battle.release.value = 0.135;
+    this.field = ctx.createGain();
+    this.field.connect(battle).connect(this.bus);
+    // One shared high-frequency roll-off for sounds near the screen edge.
+    this.distant = ctx.createBiquadFilter();
+    this.distant.type = 'highshelf';
+    this.distant.frequency.value = 2400;
+    this.distant.gain.value = -6;
+    this.distant.connect(this.field);
   }
 
   duck(active: boolean) {
@@ -112,7 +147,8 @@ export class Mixer {
   }
 
   private fade(v: Voice, now: number) {
-    fadeOut(v, now);
+    if (v.start === now) v.source.stop(now);
+    else fadeOut(v, now);
     this.voices.delete(v);
   }
 
@@ -120,6 +156,7 @@ export class Mixer {
     for (const v of this.voices) this.fade(v, this.ctx.currentTime);
     if (this.line) fadeOut(this.line, this.ctx.currentTime);
     this.line = undefined;
+    this.field.gain.setTargetAtTime(1, this.ctx.currentTime, 0.012);
   }
 
   // Reserve one channel for the local hero, independent of the combat voice limit.
@@ -133,20 +170,41 @@ export class Mixer {
     volume.gain.value = 0.8;
     source.connect(volume).connect(this.bus);
     this.line = { source, volume };
+    this.field.gain.setTargetAtTime(0.76, ctx.currentTime, 0.032);
     source.onended = () => {
       source.disconnect();
       volume.disconnect();
-      if (this.line?.source === source) this.line = undefined;
+      if (this.line?.source === source) {
+        this.line = undefined;
+        this.field.gain.setTargetAtTime(1, ctx.currentTime, 0.14);
+      }
     };
     source.start(ctx.currentTime, start / voiceRate, length / voiceRate);
   }
 
-  play(bank: AudioBuffer, id: SoundId, gain = 1, pan = 0, pitch = 1, travel?: Travel) {
+  private region(id: SoundId) {
+    const extra = takes[id];
+    if (!extra) return regions[id];
+    const i = this.nextTake.get(id) ?? 0;
+    this.nextTake.set(id, (i + 1) % (extra.length + 1));
+    return i === 0 ? regions[id] : extra[i - 1];
+  }
+
+  play(
+    bank: AudioBuffer,
+    id: SoundId,
+    gain = 1,
+    pan = 0,
+    pitch = 1,
+    travel?: Travel,
+    distance = 0,
+  ) {
     const ctx = this.ctx;
     const at = ctx.currentTime;
     // Keep the loudest instance when a whole wave lands in the same frame.
-    let count = 0;
     let quiet: Voice | undefined;
+    let quietLevel = Infinity;
+    const important = foreground.has(id);
     for (const v of this.voices) {
       if (v.end <= ctx.currentTime) {
         this.voices.delete(v);
@@ -155,25 +213,30 @@ export class Mixer {
       if (v.id === id && Math.abs(at - v.start) < 0.055) {
         if (v.gain >= gain) return;
         this.fade(v, at);
-      } else if (v.end > at) {
-        count++;
-        if (!quiet || v.gain < quiet.gain) quiet = v;
+      } else if (!foreground.has(v.id)) {
+        // Prefer replacing a dying tail over a fresh onset.
+        const level = (v.gain * (v.end - at)) / (v.end - v.start);
+        if (level < quietLevel) {
+          quietLevel = level;
+          quiet = v;
+        }
       }
     }
-    if (count >= 16 && quiet) {
-      if (quiet.gain > gain) return;
+    if (this.voices.size >= 16) {
+      if (!quiet || (!important && quietLevel > gain)) return;
       this.fade(quiet, at);
     }
-    const [offset, length] = regions[id];
+    const [offset, length] = this.region(id);
     const source = ctx.createBufferSource();
     source.buffer = bank;
     source.playbackRate.value = pitch;
     const volume = ctx.createGain();
-    volume.gain.value = gain * 0.68;
+    volume.gain.value = gain * (important ? 0.69 : 0.75);
     const stereo = ctx.createStereoPanner();
     stereo.pan.setValueAtTime(pan, at);
     if (travel) stereo.pan.linearRampToValueAtTime(travel.pan, at + travel.seconds);
-    source.connect(volume).connect(stereo).connect(this.bus);
+    const route = important ? this.bus : distance >= 0.63 ? this.distant : this.field;
+    source.connect(volume).connect(stereo).connect(route);
     const voice = { id, source, volume, gain, start: at, end: at + length / sampleRate / pitch };
     this.voices.add(voice);
     source.onended = () => {
@@ -451,9 +514,9 @@ export function toggleSound() {
   }
 }
 
-export const playCombat: PlaySound = (id, gain, pan, pitch, travel) => {
-  if (!muted && !document.hidden && effects.buffer && context?.state === 'running')
-    mixer?.play(effects.buffer, id, gain, pan, pitch, travel);
+export const playCombat: PlaySound = (id, gain, pan, pitch, travel, distance) => {
+  if (!muted && !paused && !document.hidden && effects.buffer && context?.state === 'running')
+    mixer?.play(effects.buffer, id, gain, pan, pitch, travel, distance);
 };
 export function cue(id: SoundId, gain = 1) {
   if (muted || document.hidden) return;

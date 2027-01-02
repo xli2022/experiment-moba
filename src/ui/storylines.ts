@@ -265,6 +265,18 @@ export class Storylines extends MatchHistory {
           lines: ['turnAskBack'],
           answers: [byTeam(team, 'fightSwapBlue', 'fightSwapRed'), 'fightHistory'],
         });
+      } else if (tick - recent.end >= 4 * HZ && tick - recent.end < 14 * HZ) {
+        ideas.push({
+          key: `recap-${recent.start}`,
+          rank: 90,
+          title: 'Fight recap',
+          report: { kind: 'fight', kills: recent.kills },
+          focus: recent,
+          detail: `Fight at ${clock(recent.start)} · Blue ${recent.kills[0]}–${recent.kills[1]} Red`,
+          lines: recent.kills[1 - team]
+            ? ['tradeCount', 'balance', 'tempo']
+            : ['unanswered', byTeam(team, 'fightCleanBlue', 'fightCleanRed')],
+        });
       }
       return;
     }
@@ -396,6 +408,25 @@ export class Storylines extends MatchHistory {
       const detail = `${who(h)} · ${kda(h)} K/D/A`;
       const answers: Cue[] = [];
       let rank = 64;
+      // A short stat read can follow the player already in shot. Report a
+      // landmark only while the number still holds, once per player.
+      if (near(h, current.focus, 1450) && !h.inBase && !h.recall) {
+        for (const stat of ['kills', 'assists', 'cs', 'level'] as const) {
+          const value = h[stat];
+          if (stat === 'level') {
+            if (value !== 11 && value !== 16) continue;
+          } else if (!value || value % (stat === 'cs' ? 50 : 5) !== 0) continue;
+          ideas.push({
+            key: `milestone-${h.id}-${stat}-${h[stat]}`,
+            title: 'Player milestone',
+            report: { kind: 'milestone', stat },
+            rank: 71,
+            lines: [namedCall],
+            focus: h,
+            detail: `${detail} · Lv ${h.level} · ${h.cs} last hits`,
+          });
+        }
+      }
       if (first && tick - first.started > 60 * HZ && first.pair[team] === h) {
         if (team === first.first && kills >= 3) {
           if (!deaths) answers.push('firstStill');

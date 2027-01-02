@@ -1,6 +1,6 @@
-import { HZ, lineup } from '../game/commands';
+import { HZ } from '../game/commands';
 import { FIRST_WAVE_TICK, Game, shutdown, type Unit } from '../game/game';
-import { heroes, type HeroId } from '../game/heroes';
+import { heroes, heroIds, type HeroId } from '../game/heroes';
 import { CAMP_SPAWN_TICK, monsters, type MonsterKind } from '../game/jungle';
 import { laneNames, teamNames, near, type Point } from '../game/map';
 import { commentary, type Cue } from './commentaryBank';
@@ -9,7 +9,17 @@ import { LiveCalls, secondsFor, type Report, type Speech } from './spoken';
 import { Storylines } from './storylines';
 import { FightPacing, type Intensity } from './commentaryPacing';
 import { handoff, nexusCall, oldest } from './dialogue';
-import { coverage, reuseTicks, who, matchup, laneAt, location, health, byTeam } from './coverage';
+import {
+  coverage,
+  reactionTicks,
+  reuseTicks,
+  who,
+  matchup,
+  laneAt,
+  location,
+  health,
+  byTeam,
+} from './coverage';
 export { who };
 
 export const kills = (g: Game, team: number) =>
@@ -19,18 +29,37 @@ const turret = (u: Unit) =>
     ? u.idLabel
     : `${u.idLabel.toLowerCase()} in ${laneNames[u.lane].toLowerCase()} lane`;
 
-// Pick two seat rotations up front, as in the balance simulations. The match
-// itself still runs entirely on deterministic, empty input frames.
-export function observationGame() {
-  const seats = lineup();
-  for (const start of [0, 5]) {
-    const side = seats.slice(start, start + 5);
-    const offset = Math.floor(Math.random() * side.length);
-    for (let i = 0; i < side.length; i++) {
-      const seat = side[(i + offset) % side.length];
-      seats[start + i] = { ...seat, name: heroes[seat.hero].name };
+// The roster has two heroes per role. Hold one pair fixed while choosing
+// teammates so reversing Blue and Red doesn't count as a new matchup.
+const roles = new Set(heroIds.map((id) => heroes[id].kit));
+const pairs = Array.from(roles, (role) => heroIds.filter((id) => heroes[id].kit === role));
+const matchups = Array.from({ length: 2 ** (pairs.length - 1) }, (_, i) => i);
+let remaining: number[] = [];
+let lastMatchup = -1;
+
+export function observationGame(random = Math.random) {
+  if (!remaining.length) remaining = matchups.slice();
+  // Also avoid an immediate rematch across the boundary between cycles.
+  const options = remaining.filter((mask) => mask !== lastMatchup);
+  const mask = options[Math.floor(random() * options.length)];
+  remaining.splice(remaining.indexOf(mask), 1);
+  lastMatchup = mask;
+
+  // Choose team colors and shuffle each side's spawn positions before the
+  // first tick. The actual match still runs on deterministic, empty frames.
+  const colors = random() < 0.5 ? [0, 1] : [1, 0];
+  const seats = colors.flatMap((team) => {
+    const side = pairs.map((pair, i) => {
+      const pick = (mask >> i) & 1;
+      const hero = pair[pick ^ team];
+      return { hero, name: heroes[hero].name, bot: true };
+    });
+    for (let i = side.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [side[i], side[j]] = [side[j], side[i]];
     }
-  }
+    return side;
+  });
   return new Game(seats);
 }
 
@@ -100,7 +129,6 @@ const inCombat: Record<HeroId, [Cue, Cue]> = {
 // it gets the microphone, after priority and interruption decisions.
 export class Narrator {
   current: Call;
-  focus: Point;
   private pending?: Call;
   private pacing: FightPacing;
   private last = new Map<string, number>();
@@ -119,19 +147,25 @@ export class Narrator {
   private firstHits = true;
   private firstTower = true;
 
-  constructor(private g: Game) {
-    this.pacing = new FightPacing(g);
+  constructor(
+    private g: Game,
+    random = Math.random,
+  ) {
+    this.pacing = new FightPacing(g, random);
     this.stories = new Storylines(g);
-    this.focus = g.heroes.find((u) => u.team === 0 && u.lane === 1)!;
-    this.current = {
+    this.current = this.pacing.present({
       title: 'Opening',
       detail: '',
       cue: 'intro',
       text: commentary.intro[2],
-      focus: this.focus,
+      focus: g.heroes.find((u) => u.team === 0 && u.lane === 1)!,
       tick: 0,
       priority: routine,
-    };
+    });
+  }
+
+  get focus() {
+    return this.current.focus;
   }
 
   // Choose the least recently heard applicable take. Only calls that actually
@@ -155,7 +189,12 @@ export class Narrator {
       return;
     if (tick - (this.last.get(title) ?? -Infinity) < cooldown * HZ) return;
     const cue = typeof choices === 'string' ? choices : oldest(this.played, choices);
-    if (priority < takedown && tick - (this.played.get(cue) ?? -Infinity) < reuseTicks) return;
+    // A basic ability has just one recording. Once heard, leave room for
+    // the exchange it starts. Score and farm reports have changing numbers.
+    if (title === 'Ability' && this.played.has(cue)) return;
+    const dynamic = ['Score check', 'Farm check', 'Gold lead'].includes(title);
+    const interval = priority === danger || dynamic ? reactionTicks : reuseTicks;
+    if (priority < takedown && tick - (this.played.get(cue) ?? -Infinity) < interval) return;
     this.pending = {
       title,
       detail,
@@ -198,17 +237,17 @@ export class Narrator {
     if (!prev) {
       call('First blood', side('firstBlue', 'firstRed'), major);
     } else if (!g.heroes.some((u) => u.team === victim.team && u.alive)) {
-      call('Ace', side('aceBlue', 'aceRed'), major);
+      call('Ace', [side('aceBlue', 'aceRed'), 'wiped', 'rushAce'], major);
     } else if (streak >= 3) {
       this.offer(
         'Shutdown',
-        [side('shutdownBlue', 'shutdownRed'), 'shutdown'],
+        [side('shutdownBlue', 'shutdownRed'), 'shutdown', 'bountyDown', 'stopShut'],
         `${detail} · +${shutdown(streak)} gold`,
         where,
         major,
         0,
         team,
-        report,
+        { ...report, bounty: shutdown(streak) },
       );
     } else if (chain >= 2) {
       const double: Cue[] = [
@@ -216,8 +255,14 @@ export class Narrator {
         side('doubleBlue', 'doubleRed'),
         'doubleAgain',
         'doublePlay',
+        'doubleNow',
+        'rushDouble',
       ];
-      call('Multi-kill', chain === 2 ? double : chain === 3 ? 'triple' : 'multi', major);
+      call(
+        'Multi-kill',
+        chain === 2 ? double : chain === 3 ? ['triple', 'threeNow', 'rushTriple'] : 'multi',
+        major,
+      );
     } else if (
       killer.alive &&
       health(killer) < 0.16 &&
@@ -229,7 +274,14 @@ export class Narrator {
       g.tick - prev.tick <= 8 * HZ &&
       near(prev.where, where, 1800)
     ) {
-      const trades: Cue[] = [side('tradedBlue', 'tradedRed'), 'traded', 'newTrade', 'back'];
+      const trades: Cue[] = [
+        side('tradedBlue', 'tradedRed'),
+        'traded',
+        'newTrade',
+        'back',
+        'clapBack',
+        'stopTrade',
+      ];
       if (g.heroes.filter((h) => !h.alive).length === 2 && !victim.alive) trades.push('tradeEven');
       call('Trade', trades);
     } else if (
@@ -268,6 +320,8 @@ export class Narrator {
         side('finishBlue', 'finishRed'),
         side('winBlue', 'winRed'),
         side('pickBlue', 'pickRed'),
+        side('quickBlue', 'quickRed'),
+        side('snatchBlue', 'snatchRed'),
         'fallen',
         'falling',
         'death',
@@ -289,7 +343,7 @@ export class Narrator {
       const cues: Cue[] = [];
       if (u.alive && health(u) < warningHealth && near(u, v, 1100))
         cues.push('bothLow', 'both', 'lowPair');
-      if (hp < 0.1) cues.push('critical');
+      if (hp < 0.1) cues.push('critical', byTeam(v.team, 'blueLast', 'redLast'), 'lastLife');
       if (hp < 0.06) cues.push('criticalAgain', 'noHealth');
       if (hp < 0.14 && this.pacing.level(v) >= 2) cues.push('turnLow');
       cues.push(named);
@@ -304,6 +358,11 @@ export class Narrator {
         'dangerEscape',
         'dangerAsk',
         'half',
+        'checkLife',
+        'caughtLow',
+        'soLow',
+        'haveToGo',
+        byTeam(v.team, 'blueHurt', 'redHurt'),
       );
       this.offer('In danger', cues, warningDetail(v), v, danger, 5, v.team);
       return;
@@ -313,14 +372,20 @@ export class Narrator {
     if (v.stun || v.charm || v.root)
       this.offer(
         'Crowd control',
-        [v.stun ? 'stun' : v.charm ? 'charm' : 'root', 'foundOne'],
+        [
+          v.stun ? 'stun' : v.charm ? 'charm' : 'root',
+          'foundOne',
+          'stopCatch',
+          'catchWait',
+          'catchWatch',
+        ],
         detail,
         v,
         fight,
         29,
       );
     else if (g.towers.some((t) => t.targeting(u)))
-      this.offer('Tower dive', ['dive', 'dives'], detail, u, fight, 25);
+      this.offer('Tower dive', ['dive', 'dives', 'seeDive', 'stopDive'], detail, u, fight, 25);
     else if (first) this.offer('Skirmish', 'firstHits', detail, v, fight);
     else if (damage >= 30 && g.tick - (this.last.get('Skirmish') ?? -Infinity) >= 5 * HZ) {
       const nearby = g.heroes.filter((h) => h.alive && near(h, v, 1000));
@@ -331,14 +396,22 @@ export class Narrator {
         if (heat === 3) cues.push('fullFight', 'teamfight', 'brawl', 'allIn');
         else cues.push('lineUp', 'many', 'swarm');
       }
-      if (nearby.length >= 4 && heat >= 2) cues.push('pullIn', 'moreIn');
-      if (heat >= 2) cues.push('pushDamage');
+      if (nearby.length >= 4 && heat >= 2)
+        cues.push('pullIn', 'moreIn', 'seeAll', 'joinBattle', 'growing');
+      if (heat >= 2) cues.push('pushDamage', 'spellRush', 'fightTurn', 'theyGo');
       if (nearby.length === 3 && attackers === 2) cues.push('collapse', 'outnumber');
       const place = location(v);
       if (place.includes('base')) cues.push('baseFight');
       else if (place) cues.push((['topFight', 'midFight', 'bottomFight'] as const)[laneAt(v)]);
       if (nearby.length === 2 && g.tick - u.damageLog[v.id] < 2 * HZ)
-        cues.push('duel', 'backForth', 'respond', byTeam(u.team, 'blueScrap', 'redScrap'));
+        cues.push(
+          'duel',
+          'backForth',
+          'respond',
+          byTeam(u.team, 'blueScrap', 'redScrap'),
+          'twoSide',
+          'tradeKeep',
+        );
       if (damage >= v.max * 0.15) cues.push('pressure', 'chunk', 'damage', 'moreBurst', 'tankHit');
       if (hp < 0.5) cues.push('halfHit');
       if (v.totalShield > 0) cues.push('shield');
@@ -346,9 +419,18 @@ export class Narrator {
         cues.push((['pressureTop', 'pressureMid', 'pressureBot'] as const)[laneAt(v)]);
       const active = inCombat[u.hero][0];
       if (u.hero !== 'lancelot' || near(u, v, 400)) cues.push(active);
-      cues.push(byTeam(u.team, 'pokeBlue', 'pokeRed'), 'connect', 'hitAgain', 'more', 'test');
+      cues.push(
+        byTeam(u.team, 'pokeBlue', 'pokeRed'),
+        'connect',
+        'hitAgain',
+        'more',
+        'test',
+        'exchange',
+        'hereTheyGo',
+      );
       if (health(u) > hp + 0.15) cues.push(byTeam(u.team, 'pressureBlue', 'pressureRed'));
-      if (cues.length) this.offer('Skirmish', cues, detail, v, fight);
+      const cue = oldest(this.played, cues);
+      this.offer('Skirmish', cue, detail, cue === active ? u : v, fight);
     }
   }
 
@@ -372,6 +454,7 @@ export class Narrator {
       ];
     else cues = [(['towerTop', 'towerMid', 'towerBottom'] as const)[v.lane], side, 'towerNext'];
     this.firstTower = false;
+    if (v.tier < 4) cues.push('ohTower', 'stopPush');
     this.offer('Turret down', cues, `${teamNames[v.team]}’s ${turret(v)}`, where, takedown);
   }
 
@@ -395,6 +478,7 @@ export class Narrator {
       if (e.kind === 'plate' && v?.alive)
         this.offer('Tower plating', ['plate', 'plateAgain'], turret(v), v, fight, 12);
       if (!u) continue;
+      if (e.kind === 'recall' && this.pending?.focus === u) this.pending = undefined;
       if (e.kind === 'spawn' && u.monsterKind === 'scuttle')
         this.offer('River', 'riverSpawn', u.idLabel, u, routine, 200);
       if (
@@ -458,7 +542,14 @@ export class Narrator {
         if (g.heroes.some((h) => h.team !== u.team && h.alive && near(h, u, 1250)))
           this.pacing.record('ultimate', u, u);
         const named = heroCalls[u.hero][2];
-        const cues: Cue[] = [named, byTeam(u.team, 'ultBlue', 'ultRed'), 'ultimate'];
+        const cues: Cue[] = [
+          named,
+          byTeam(u.team, 'ultBlue', 'ultRed'),
+          'ultimate',
+          'ultLook',
+          'ultRush',
+          'diveUlt',
+        ];
         if (this.pacing.level(u) === 3) cues.push('spellRush');
         this.offer('Ultimate', cues, `${who(u)} · ${heroes[u.hero].skills[3].name}`, u, fight, 18);
       }
@@ -523,7 +614,8 @@ export class Narrator {
     if (title === 'First blood')
       this.offer('First blood gold', ['bonus', 'firstLife', 'firstGold'], detail, focus);
     if (title === 'Inhibitor down') this.offer('Open lane', 'supers', detail, focus, routine, 100);
-    if (title === 'Shutdown') this.offer('Bounty', 'bounty', detail, focus, routine, 90);
+    if (title === 'Shutdown' && this.current.report?.kind === 'kill')
+      this.offer('Bounty', 'bounty', detail, focus, routine, 90, undefined, this.current.report);
     if (this.pending || !this.previous || g.tick - this.previous.tick > 10 * HZ) return;
     const alive = (team: number) => g.heroes.filter((h) => h.team === team && h.alive).length;
     const a = alive(0),
@@ -653,11 +745,11 @@ export class Narrator {
     }
   }
 
-  // A call can report something off screen. Stay with the current exchange
-  // through brief gaps between hits, even when another result goes on air.
+  // Decide which stories are worth a change of scene before they go on air.
+  // Once a line is selected, it owns the shot, including interruptions.
   private canCut(priority: number) {
     const { tick, heroes } = this.g;
-    const hold = priority >= danger ? 0 : priority === fight ? 7 : 14;
+    const hold = priority === fight ? 7 : 14;
     if (tick - this.lastCut < hold * HZ) return false;
     if (this.pacing.level(this.focus) > 0) return false;
     return !heroes.some(
@@ -675,41 +767,15 @@ export class Narrator {
     return hero && (!hero.alive || hero.recall > 0) ? { x: hero.x, z: hero.z } : focus;
   }
 
-  private follow(next: Call) {
-    const { tick, heroes } = this.g;
-    let { focus, priority } = next;
-    if (priority === routine) {
-      // The casters may be discussing farm or items while two heroes are
-      // still trading. Prefer the fight already in frame, then one elsewhere.
-      const fighting = heroes.filter(
-        (h) =>
-          h.alive &&
-          heroes.some(
-            (e) =>
-              e.alive && e.team !== h.team && tick - h.damageLog[e.id] < 2 * HZ && near(h, e, 1350),
-          ),
-      );
-      const subject = fighting.find((h) => near(h, this.focus, 1450)) ?? fighting[0];
-      if (subject) {
-        focus = subject;
-        priority = fight;
-      }
-    }
-    const local = near(focus, this.focus, 1500);
-    const nexus = next.title === 'Victory' || (next.title === 'Base defense' && next.priority > 0);
-    if (!local && !nexus && !this.canCut(priority)) return;
-    if (!local) this.lastCut = tick;
-    this.focus = this.cameraTarget(focus);
-  }
-
   tick(): Call | undefined {
     const g = this.g;
     if (this.current.tick === g.tick || this.current.title === 'Victory') return;
-    this.focus = this.cameraTarget(this.focus);
+    const subject = this.cameraTarget(this.focus);
+    if (subject !== this.focus) this.current = { ...this.current, focus: subject };
     // Results survive the previous phrase. A stun or a warning is only
     // interesting while it is happening.
     if (this.pending) {
-      const { priority, tick } = this.pending;
+      const { priority, tick, title, focus, cue } = this.pending;
       const ttl =
         priority >= takedown
           ? Math.max(4, secondsFor(this.current) + 0.15)
@@ -719,12 +785,20 @@ export class Narrator {
               ? 0.8
               : 1.15;
       if (g.tick - tick > ttl * HZ) this.pending = undefined;
-      else if (this.pending.title === 'In danger') {
+      else if (title === 'In danger') {
         // Healing, shields or another hit can change the situation during a handoff.
-        const hero = this.pending.focus as Unit;
+        const hero = focus as Unit;
         if (!hero.alive || hero.stasis || health(hero) >= warningHealth) this.pending = undefined;
         else this.pending.detail = warningDetail(hero);
-      }
+      } else if (title === 'Crowd control') {
+        const hero = focus as Unit;
+        const active =
+          cue === 'stun' || cue === 'charm' || cue === 'root'
+            ? hero[cue]
+            : hero.stun || hero.charm || hero.root;
+        if (!hero.alive || !active) this.pending = undefined;
+      } else if (title === 'Tower dive' && !g.towers.some((t) => t.targeting(focus as Unit)))
+        this.pending = undefined;
     }
     if (g.winner !== -1) {
       this.stories.update();
@@ -740,15 +814,22 @@ export class Narrator {
       if (finish) {
         this.finishSince ??= g.tick;
         this.pending = undefined;
-        this.focus = finish;
-        this.lastCut = g.tick;
-        // Leave room for the win, but keep calling a drawn-out last stand.
-        if (g.tick - this.finishSince < 1.1 * HZ) return;
+        // Stay with the speaker until the closing call. During silence the
+        // camera can already show the final hit without a last-second warning.
+        if (g.tick - this.finishSince < 1.1 * HZ) {
+          if (g.tick - this.current.tick >= secondsFor(this.current) * HZ)
+            this.current = { ...this.current, focus: finish };
+          return;
+        }
       } else this.finishSince = undefined;
       const elapsed = (g.tick - this.current.tick) / HZ;
       const resolving = (this.pending?.priority ?? 0) >= takedown;
       const siege = g.cores.find((core) => g.tick - core.lastHit < 2 * HZ);
-      const pause = resolving ? 0.07 : [0.26, 0.19, 0.12, 0.065][this.current.intensity ?? 0];
+      const pause = this.pacing.pause(
+        this.current,
+        siege ? danger : (this.pending?.priority ?? routine),
+        this.stories.answering(this.current),
+      );
       if (elapsed < secondsFor(this.current) + pause) {
         let event = this.pending;
         if (
@@ -783,7 +864,7 @@ export class Narrator {
             'Dragon watch',
             team === -1 ? 'dragonSoon' : 'drakes',
             team === -1 ? '' : `${teamNames[team]} · 3 drakes`,
-            this.focus,
+            drake,
             routine,
             90,
           );
@@ -836,17 +917,25 @@ export class Narrator {
   private present(next: Call): Call {
     const g = this.g;
     this.pending = undefined;
-    this.played.set(next.cue, g.tick);
     this.last.set(next.title, g.tick);
     if (next.title === 'Base defense' && next.priority > 0) this.lastPush = g.tick;
-    this.follow(next);
+    if (!near(next.focus, this.focus, 1500)) this.lastCut = g.tick;
     const voiced = this.live.present(
       { ...next, tick: g.tick },
       g,
       this.stories.scores,
       this.stories.gold,
     );
-    this.current = this.pacing.present(voiced);
+    // A named reaction replaces the entire take. Keep the unused recording
+    // available for the next play instead of spending both at once.
+    if (
+      voiced.speech?.parts[0].track !== 'live' ||
+      (next.report?.kind !== 'kill' &&
+        next.report?.kind !== 'milestone' &&
+        next.title !== 'In danger')
+    )
+      this.played.set(next.cue, g.tick);
+    this.current = this.pacing.present({ ...voiced, focus: this.cameraTarget(voiced.focus) });
     return this.current;
   }
 }

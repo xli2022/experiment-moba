@@ -1,5 +1,5 @@
 import { HZ } from '../game/commands';
-import type { Effect, Game, Unit, Kind } from '../game/game';
+import type { Effect, Game, Unit } from '../game/game';
 import type { HeroId } from '../game/heroes';
 import { near } from '../game/map';
 import { along, front, lerp, offset, out, Radiance, sat, up, world, type Vec } from './radiance';
@@ -28,11 +28,10 @@ export interface Animation extends Effect {
   duration: number;
   hero?: HeroId;
   monster?: Unit['monsterKind'];
-  source?: Kind;
-  victim?: Kind;
   friendlyVictim: boolean;
   ally: boolean;
   visibleSource: boolean;
+  visibleTarget: boolean;
   flurry: boolean;
   landing: boolean;
 }
@@ -60,7 +59,7 @@ export function capture(active: Animation[], g: Game, player: Unit | undefined, 
       continue;
     if (e.kind === 'gold' && player?.id !== e.from) continue;
     const target = g.get(e.to),
-      victim = target?.kind;
+      victim = target?.kind ?? e.victim;
     if (e.kind === 'spin' && e.value === 325) continue;
     const landing = !!e.landing;
     let duration = 0.62;
@@ -78,10 +77,11 @@ export function capture(active: Animation[], g: Game, player: Unit | undefined, 
       ...e,
       hero,
       monster: from?.monsterKind,
-      source: from?.kind,
+      source: from?.kind ?? e.source,
       victim,
       ally: from?.team === team,
       visibleSource: seen.has(e.from),
+      visibleTarget: seen.has(e.to) || (!target && !!victim && (!player || g.hasVision(team, e.b))),
       friendlyVictim: target?.team === team,
       flurry: !!from?.qActive,
       landing,
@@ -572,13 +572,15 @@ export function impact(f: Radiance, e: Animation, t: number, now: number, target
           }
       }
       break;
+    case 'heraldCharge':
     case 'plate':
     case 'objective':
     case 'level':
     case 'recall':
     case 'spawn':
     case 'stasis': {
-      const size = e.kind === 'objective' ? 4.8 : e.kind === 'plate' ? 2.43 : 1.89;
+      const turret = e.kind === 'plate' || e.kind === 'heraldCharge';
+      const size = e.kind === 'objective' ? 4.8 : turret ? 2.43 : 1.89;
       const c = e.kind === 'spawn' || e.kind === 'recall' ? color : sun;
       if (e.kind === 'spawn' && e.source === 'monster') {
         f.ink.band(b, 1.45 * out(t), 0.34, sun, alpha * 0.58, 0);

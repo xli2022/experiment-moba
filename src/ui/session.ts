@@ -591,7 +591,7 @@ export class Session {
                   ? `${teamName} claimed the Dragon Soul!`
                   : `${teamName} slew the ${target?.idLabel ?? 'Elemental Drake'}!`;
         this.feed(msg, from);
-        cue('level');
+        cue(e.value <= 3 ? 'dragon' : 'void', 0.84);
       }
       if (this.hero && e.from === this.hero.id) {
         if (e.kind === 'level') {
@@ -886,7 +886,10 @@ export class Session {
       this.events();
       const { events, center } = this.view.sync();
       if (!muted && !document.hidden) {
-        const line = this.audio.tick(this.g, this.hero, events, center, playCombat);
+        // A cut is announced before this frame is drawn. Hear the new
+        // location on the same tick, including the hit that caused the cut.
+        const listener = this.observer && this.view.follow ? this.observer.narrator.focus : center;
+        const line = this.audio.tick(this.g, this.hero, events, listener, playCombat);
         if (line && this.hero) speak(this.hero.hero, line);
       }
       this.accumulator -= STEP;

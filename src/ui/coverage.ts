@@ -1,13 +1,34 @@
 import { HZ } from '../game/commands';
 import { type Game, type Unit, PLATING_END_TICK, shutdown } from '../game/game';
 import { heroes, type HeroId } from '../game/heroes';
-import { CAMP_SPAWN_TICK, SCUTTLE_SPAWN_TICK } from '../game/jungle';
-import { bases, laneNames, lanes, near, segmentHits, teamNames, type Point } from '../game/map';
+import { CAMP_SPAWN_TICK, DRAGON_PIT, SCUTTLE_SPAWN_TICK } from '../game/jungle';
+import {
+  bases,
+  brushAt,
+  laneNames,
+  lanes,
+  near,
+  segmentHits,
+  teamNames,
+  type Point,
+} from '../game/map';
 import { commentary, recording, type Cue } from './commentaryBank';
-import { isAnalyst, type Report } from './spoken';
+import { isAnalyst, secondsFor, type Report } from './spoken';
 import type { Call } from './narration';
 
-export const reuseTicks = 130 * HZ;
+// Hold back familiar setups and explanations much longer than urgent calls.
+export const reuseTicks = 30 * 60 * HZ;
+export const reactionTicks = 5 * 60 * HZ;
+
+// When the local choices run low, keep rotating through the oldest takes
+// instead of cycling between the two most relevant ones.
+function freshness(age: number) {
+  if (age === Infinity) return 42;
+  if (age < reactionTicks) return -260 + 80 * (age / reactionTicks);
+  if (age < reuseTicks) return -100 + 40 * (age / reuseTicks);
+  return Math.min((age - reuseTicks) / (60 * HZ), 20);
+}
+
 export const hero = (u: Unit) => heroes[u.hero].name;
 export const who = (u: Unit) => `${teamNames[u.team]}’s ${hero(u)}`;
 export const matchup = (u: Unit, v: Unit) => `${who(u)} vs. ${who(v)}`;
@@ -64,14 +85,10 @@ const laneCalls: Cue[][] = [
   ['swapBot', 'eyesBot', 'botNow', 'waveSide', 'duoWatch'],
 ];
 const replies: Partial<Record<Cue, Cue[]>> = {
-  bottom: ['support', 'pairRace'],
-  duo: ['pair', 'support', 'pairRace'],
-  top: ['topAnswer', 'sustain'],
-  topMirror: ['topRead', 'sustain'],
+  top: ['topAnswer'],
+  topMirror: ['topRead'],
   sustain: ['noMana'],
   wave: ['firstLane', 'waveStart'],
-  mid: ['iceLane', 'midRead'],
-  midMirror: ['iceLane', 'midRead'],
   clash: ['minionWatch', 'firstMove'],
   jungle: ['route', 'campsRead'],
   firstBlue: ['firstGold', 'firstLife', 'firstPlan'],
@@ -100,6 +117,20 @@ const replies: Partial<Record<Cue, Cue[]>> = {
   root: ['ccRead'],
   stun: ['ccRead'],
   charm: ['ccRead'],
+  focusFee: ['feeSpace'],
+  hunter: ['feeSlow', 'slow'],
+  shroud: ['smoke'],
+  claw: ['ice'],
+  iceShard: ['iceLane'],
+  shieldAzura: ['azuraHelp'],
+  waveCast: ['azuraE'],
+  leifQ: ['leifTip'],
+  leifUlt: ['leifRead'],
+  yanQ: ['yanTip'],
+  yanUlt: ['yanRead'],
+  hoganQ: ['hoganTip'],
+  boltonE: ['boltonRead'],
+  boltonUlt: ['boltonTip'],
   ultimate: ['cooldown', 'afterUlt'],
   arrow: ['cooldown'],
   cooling: ['cooldown', 'afterUlt'],
@@ -139,26 +170,17 @@ export function coverage(
     report?: Report,
   ) {
     const same = near(subject, focus, 1500);
-    if (!same && !canCut && rank < 90) return;
+    if (!same && !canCut && rank < 90 && tick >= 53 * HZ) return;
+    const continuing =
+      title === label && !['Skirmish', 'At the pit', 'Siege', 'Base defense'].includes(label);
     for (const take of takes) {
-      const last = played.get(take);
-      const age = last === undefined ? Infinity : (tick - last) / HZ;
       if (take === cue) continue;
+      const age = tick - (played.get(take) ?? -Infinity);
       const answering = host === (recording(take) === 'analyst');
       // A new topic beats an echo. Prefer a handoff, especially when the
       // second voice can respond directly to the question on screen.
-      const freshness =
-        age * HZ < reuseTicks
-          ? -180
-          : age < 165
-            ? -65
-            : age < 210
-              ? -22
-              : last === undefined
-                ? 7
-                : 0;
       const value =
-        rank + freshness + Math.min(age, 300) / 45 + (answering ? 14 : 0) + (same ? 6 : 0);
+        rank + freshness(age) + (answering ? 14 : 0) + (same ? 6 : 0) - (continuing ? 26 : 0);
       if (value <= score) continue;
       score = value;
       best = {
@@ -178,22 +200,33 @@ export function coverage(
     g.heroes.find((h) => h.team === side && h.lane === lane)!;
   const about = (h: Unit) => who(h) + location(h);
   const reply = replies[cue];
-  if (reply && tick - current.tick <= 5 * HZ) respond(reply, 97);
+  if (reply && tick - current.tick <= (secondsFor(current) + 2.5) * HZ) respond(reply, 97);
   if (tick < 53 * HZ) {
-    const bottom = g.heroes.filter((h) => h.team === 0 && h.lane === 2);
+    const duo = (team: number) => g.heroes.filter((h) => h.team === team && h.lane === 2);
+    const bottom = duo(0);
     const mid = laner(0, 1),
       top = laner(0, 0);
-    // Vary the opening with the seat rotations without drawing from game RNG.
+    // The shield call names both partners. Use a solo tip for a mixed duo.
+    const support = bottom.find((h) => heroes[h.hero].kit === 'support') ?? bottom[0];
+    const bottomTip: Cue =
+      support.hero === 'azura' && bottom.some((h) => h.hero === 'fee')
+        ? 'support'
+        : heroRead[support.hero][0];
+    const midTip = heroRead[mid.hero][1];
+    const carryFirst = heroes[bottom[0].hero].kit === 'archer';
+    if (cue === 'bottom') respond([bottomTip, 'pairRace'], 97);
+    if (cue === 'duo') respond(['pair', bottomTip, 'pairRace'], 97);
+    if (cue === 'mid' || cue === 'midMirror') respond([midTip, 'midRead'], 97);
     // Only one caster asks the question about control of bottom lane.
-    const feeFirst = bottom[0].hero === 'fee';
-    if (cue === 'intro' && tick < 7 * HZ) respond([feeFirst ? 'welcome' : 'opener'], 97);
+    if (cue === 'intro' && tick < 7 * HZ)
+      consider(97, 'Analysis', support, '', [carryFirst ? 'welcome' : 'opener']);
     if (tick >= 7 * HZ && tick < 14 * HZ && !played.has('bottom') && !played.has('duo'))
       consider(
         107,
         'Bottom lane',
-        bottom[0],
-        `Blue · ${bottom.map(hero).join(' and ')}`,
-        feeFirst ? ['bottom'] : ['duo'],
+        support,
+        `Blue · ${bottom.map(hero).join(' and ')} vs. Red · ${duo(1).map(hero).join(' and ')}`,
+        carryFirst ? ['bottom'] : ['duo'],
       );
     if (tick >= 15 * HZ && tick < 23 * HZ && !played.has('top') && !played.has('topMirror'))
       consider(
@@ -211,27 +244,42 @@ export function coverage(
         matchup(mid, laner(1, 1)),
         mid.hero === laner(1, 1).hero && laner(1, 1).id < laner(1, 0).id ? ['midMirror'] : ['mid'],
       );
-    if (tick < 15 * HZ) respond(['pair', 'support', 'pairRace', 'opener'], 55);
+    if (tick < 15 * HZ)
+      consider(55, 'Analysis', support, '', ['pair', bottomTip, 'pairRace', 'opener']);
     else if (tick < 30 * HZ)
-      respond(
+      consider(
+        60,
+        'Analysis',
+        top,
+        matchup(top, laner(1, 0)),
         top.hero === 'lancelot'
           ? ['sustain', 'topAnswer', 'knight', 'topLong']
-          : ['topAnswer', 'topLong', 'side'],
-        60,
+          : [heroRead[top.hero][0], 'topAnswer', 'topLong', 'side'],
       );
     else
-      respond(
-        ['firstLane', 'midRead', 'waveStart', 'iceLane', 'experience', 'firstMove', 'earlyPush'],
-        60,
-      );
+      consider(60, 'Analysis', mid, matchup(mid, laner(1, 1)), [
+        'firstLane',
+        'midRead',
+        'waveStart',
+        midTip,
+        'experience',
+        'firstMove',
+        'earlyPush',
+      ]);
     return best!;
   }
   if (tick < CAMP_SPAWN_TICK - 4 * HZ)
-    consider(51, 'Jungle', focus, 'First camps · 1:30', ['earlyCamps']);
+    consider(51, 'Jungle', laner(0, 3), 'First camps · 1:30', ['earlyCamps']);
   if (tick > 135 * HZ && tick < SCUTTLE_SPAWN_TICK - 5 * HZ)
-    consider(32, 'River', focus, 'Scuttle crab · 3:30', ['riverSoon']);
+    consider(
+      32,
+      'River',
+      g.camps.find((c) => c.type === 'scuttle')!,
+      'Scuttle crab · 3:30',
+      ['riverSoon'],
+    );
   if (tick > SCUTTLE_SPAWN_TICK && tick < 290 * HZ)
-    consider(35, 'Dragon watch', focus, 'First drake · 5:00', ['dragonPrep']);
+    consider(35, 'Dragon watch', DRAGON_PIT, 'First drake · 5:00', ['dragonPrep']);
 
   const alive = g.heroes.filter((h) => h.alive);
   const nearby = alive.filter((h) => near(h, focus, 1450));
@@ -241,13 +289,17 @@ export function coverage(
     const exchange = (takes: Cue[], rank: number) =>
       consider(rank, 'Skirmish', target, matchup(attacker, target) + location(target), takes);
     const danger = nearby.find((h) => health(h) < 0.27 && tick - h.lastHeroHit < 3 * HZ);
-    if (danger)
+    if (danger && title !== 'In danger')
       consider(105, 'In danger', danger, about(danger), [
         'finishNow',
         'dangerEscape',
         'low',
         'lowAgain',
         byTeam(danger.team, 'lowBlue', 'lowRed'),
+        'checkLife',
+        'soLow',
+        'haveToGo',
+        'caughtLow',
         'wait',
       ]);
     // Short reactions keep pace with the action. Leave the longer
@@ -315,10 +367,22 @@ export function coverage(
   if (title === 'Escape')
     respond(['stillUp', 'freeFast', 'breathe', 'escapeRead', 'closeOne', 'savedRead', 'margins']);
   if (title === 'Turnaround') respond(['turning', 'swingNow', 'closeOne', 'margins', 'risk']);
-  if (title === 'Ultimate') respond(['cooldown', 'afterUlt']);
+  if (title === 'Ultimate') respond(['cooldown', 'afterUlt', 'bait']);
+  if (title === 'Tower dive') respond(['answerTower', 'towerTank']);
   if (title === 'Crowd control') respond(['ccRead', 'slow', 'burst', 'follow']);
-  if (title === 'Skirmish')
-    respond(['tradeDamage', 'returnRead', 'enemyHeal', 'goBack', 'tradeRoom', 'still', 'risk']);
+  if (title === 'Skirmish' || title === 'Ability')
+    respond([
+      'tradeDamage',
+      'returnRead',
+      'enemyHeal',
+      'goBack',
+      'tradeRoom',
+      'still',
+      'risk',
+      'range',
+      'bait',
+      'resource',
+    ]);
   if (title === 'Objective') respond(['resetPit', 'riverPressure']);
   if ((cue === 'drakeBlue' || cue === 'drakeRed') && g.drakes[0] + g.drakes[1] === 1)
     respond(['firstDrake'], 99);
@@ -356,14 +420,29 @@ export function coverage(
     const blue = alive.filter((h) => h.team === 0).length,
       red = alive.length - blue;
     const takes: Cue[] = ['lives', 'timers', 'pushNow', 'lateNumbers', 'timeLoss', 'respawn'];
+    const numbers = `Heroes alive · Blue ${blue} to Red ${red}`;
     if (blue !== red) takes.unshift(byTeam(blue > red ? 0 : 1, 'blueChance', 'redChance'));
-    if (blue === 1) takes.unshift('aliveBlue');
-    if (red === 1) takes.unshift('aliveRed');
+    if (blue === 1)
+      consider(
+        33,
+        'Respawns',
+        alive.find((h) => h.team === 0)!,
+        numbers,
+        ['aliveBlue'],
+      );
+    if (red === 1)
+      consider(
+        33,
+        'Respawns',
+        alive.find((h) => h.team === 1)!,
+        numbers,
+        ['aliveRed'],
+      );
     if (g.heroes.some((h) => h.respawn > 20 * HZ)) takes.push('late');
-    consider(32, 'Respawns', focus, `Heroes alive · Blue ${blue} to Red ${red}`, takes);
+    consider(32, 'Respawns', focus, numbers, takes);
   }
   if (g.soulTeam === -1 && g.drakes.includes(3))
-    consider(24, 'Dragon watch', focus, `${teamNames[g.drakes.indexOf(3)]} · 3 drakes`, [
+    consider(24, 'Dragon watch', DRAGON_PIT, `${teamNames[g.drakes.indexOf(3)]} · 3 drakes`, [
       'dragonStack',
       'drakePoint',
     ]);
@@ -383,7 +462,7 @@ export function coverage(
       if (camp.stage === 'baron') talk.push('baronRisk', 'baronStart');
       consider(69, 'At the pit', monster, monster.idLabel, talk);
     } else if (camp.stage === 'drake' && camp.respawnAt > tick && camp.respawnAt - tick < 60 * HZ) {
-      consider(34, 'Dragon watch', focus, `Drake in ${Math.ceil((camp.respawnAt - tick) / HZ)}s`, [
+      consider(34, 'Dragon watch', camp, `Drake in ${Math.ceil((camp.respawnAt - tick) / HZ)}s`, [
         'nextPit',
         'dragonSetup',
         'dragonAnswer',
@@ -466,6 +545,7 @@ export function coverage(
       opponent && near(opponent, h, 1550)
         ? opponent
         : alive.find((v) => v.team !== h.team && v.lane === h.lane && near(v, h, 1550));
+    if (brushAt(h) !== -1) consider(46, 'Brush', h, info, ['brush', 'bushRisk']);
     if (h.recall)
       consider(48, 'Recall', h, info, [
         byTeam(h.team, 'recallBlue', 'recallRed'),
@@ -475,7 +555,8 @@ export function coverage(
         'recallRead',
       ]);
     if (h.inBase) {
-      if (match) consider(49, 'Reset', h, who(h), ['fountain', 'itemSpike', 'resetNow']);
+      if (match)
+        consider(49, 'Reset', h, who(h), ['fountain', 'itemSpike', 'resetNow', 'firstReset']);
       continue;
     }
     if (h.gold >= 1100)
@@ -487,7 +568,14 @@ export function coverage(
     if (h.resourceMax > 0 && heroes[h.hero].resource === 'mana' && h.mana < h.resourceMax * 0.2)
       consider(42, 'Low mana', h, info, ['noManaLeft']);
     if (hpLow(h) && !target && title !== 'Low health')
-      consider(39, 'Low health', h, info, ['missing', 'escapeOr', 'risk', 'force']);
+      consider(39, 'Low health', h, info, [
+        'missing',
+        'escapeOr',
+        'risk',
+        'force',
+        'noFight',
+        'enemyHeal',
+      ]);
     if (h.spree >= 3)
       consider(30, 'Bounty watch', h, `${who(h)} · +${shutdown(h.spree)} gold`, [
         'target',
@@ -520,7 +608,7 @@ export function coverage(
         options,
       );
     }
-    consider(22, 'Player focus', h, info, [heroView[h.hero], ...heroRead[h.hero]]);
+    consider(26, 'Player focus', h, info, [heroView[h.hero], ...heroRead[h.hero]]);
     if (h.lane === 3) {
       if (tick < CAMP_SPAWN_TICK) continue;
       const active = g.units.some(
@@ -532,9 +620,9 @@ export function coverage(
         'jungleRoute',
         'route',
         'campRisk',
-        'punish',
         'cross',
       ];
+      if (laneAt(h) >= 0) options.unshift('punish');
       if (active) options.unshift('jungleBusy', 'fork', 'campsRead', 'clearRead', 'campSee');
       consider(
         active ? 31 : 19,
@@ -592,12 +680,12 @@ export function coverage(
     if (rival) options.push('laneMoney', 'range', 'goBack', 'poke', 'path', 'space', 'noFight');
     consider(18, name, h, rival ? matchup(h, rival) : who(h), options);
   }
+  for (const h of alive) {
+    const looks: Cue[] = h.team === 0 ? ['eyesBlue', 'askBlue'] : ['eyesRed', 'askRed'];
+    consider(1, 'Map check', h, '', looks);
+  }
   const flow: Cue[] = [
     'mapLook',
-    'eyesBlue',
-    'eyesRed',
-    'askBlue',
-    'askRed',
     'lane',
     'plan',
     'answerWhere',
@@ -615,7 +703,6 @@ export function coverage(
     'shift',
     'fightWhere',
     'ready',
-    'middle',
     'catchup',
   ];
   if (g.firstTurret) flow.push('lateFall', 'uncovered', 'sideWatch', 'lateDefend', 'baseTrade');

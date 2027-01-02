@@ -5,8 +5,8 @@ import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { checkMobile } from './check-mobile.mjs';
 
-const { regions, sampleRate } = (await runnerImport(resolve('src/ui/soundBank.ts'))).module;
-const { abilities } = (await runnerImport(resolve('src/ui/combatSound.ts'))).module;
+const { regions, sampleRate, variations } = (await runnerImport(resolve('src/ui/soundBank.ts')))
+  .module;
 const { voiceRegions, voiceRate } = (await runnerImport(resolve('src/ui/voiceBank.ts'))).module;
 const { original, plays, analyst } = (await runnerImport(resolve('src/ui/commentaryBank.ts')))
   .module;
@@ -152,6 +152,15 @@ async function observation(page) {
   await page.keyboard.down('Tab');
   assert.equal(await page.locator('#board .stat:not(.heading) small:text-is("AI")').count(), 10);
   assert.equal(await page.locator('#board .mine').count(), 0);
+  const matchup = async () => {
+    const names = await page
+      .locator('#board .stat > span:first-child > img')
+      .evaluateAll((portraits) => portraits.map((p) => p.alt));
+    assert.equal(names.length, 10);
+    assert.equal(new Set(names).size, 10);
+    return [names.slice(0, 5).sort().join(','), names.slice(5).sort().join(',')].sort();
+  };
+  const firstMatchup = await matchup();
   const headings = await page.locator('#board .heading strong').allTextContents();
   assert.deepEqual(
     headings.map((text) => text.split(' · ')[0]),
@@ -235,6 +244,9 @@ async function observation(page) {
   await page.waitForFunction(() => window.lines.filter(Boolean).length >= 2);
   assert(await page.locator('[data-do=narration]').isEnabled());
   assert.equal((await lines()).at(-1), await page.textContent('#caption'));
+  await page.keyboard.down('Tab');
+  assert.notDeepEqual(await matchup(), firstMatchup);
+  await page.keyboard.up('Tab');
   await page.keyboard.press('Escape');
   await page.click('[data-do=leave]');
   await page.click('[data-do=exit]');
@@ -376,9 +388,7 @@ async function solo() {
     await page.click('[data-do=sound]');
     await page.waitForFunction(() => window.clips.length > 0);
     await music(55.57, true);
-    const releases = Object.values(abilities)
-      .flat()
-      .map((id) => regions[id]);
+    const releases = [...Object.values(regions), ...Object.values(variations).flat()];
     const audible = (clips, rate) =>
       page.evaluate(
         ({ releases, sampleRate }) => {

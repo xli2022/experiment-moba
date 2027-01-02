@@ -102,7 +102,7 @@ it('has named calls for both voices and stat reads for every hero in the draft',
   }
 });
 
-it('keeps the base recording for an unrecorded custom draft', () => {
+it('never uses a Red recording for a hero drafted on Blue', () => {
   const { g, h, say } = setup();
   h.hero = 'connie';
   const line = say('Takedown', 'fallen', [], 0, {
@@ -111,6 +111,53 @@ it('keeps the base recording for an unrecorded custom draft', () => {
   expect(line.speech).toBeUndefined();
   expect(line.text).toBe(commentary.fallen[2]);
   expect(say('Farm check', 'farm').text).toBe(commentary.farm[2]);
+  h.assists = 10;
+  const milestone = say('Player milestone', 'watchConnieBlue', [], 0, {
+    report: { kind: 'milestone', stat: 'assists' },
+  });
+  expect(milestone.text).toBe(
+    'Let’s talk about Blue’s Connie for a second. That’s already 10 assists.',
+  );
+  expect(words(milestone)).toEqual(['plays', 'That’s already...', 'Ten.', 'Assists.']);
+  expect(say('Player spotlight', 'starPerfect').text).toBe('0 kills, 0 deaths, 10 assists.');
+});
+
+it('rotates both named warnings and keeps the base takes available throughout the match', () => {
+  const { g, say } = setup();
+  const first = say('In danger', 'lowFee');
+  g.tick += 10 * 60 * HZ;
+  const second = say('In danger', 'lowAgain');
+  g.tick += 10 * 60 * HZ;
+  const third = say('In danger', 'lowFee');
+  expect(words(first)).toEqual([live.risk0_fee[3]]);
+  expect(words(second)).toEqual([live.save0_fee[3]]);
+  expect(third.text).toBe(commentary.lowFee[2]);
+  expect(third.speech).toBeUndefined();
+});
+
+it('makes recorded milestone, shutdown and local fight calls from the live numbers', () => {
+  const { h, g, say } = setup();
+  Object.assign(h, { kills: 5, assists: 10, cs: 100, level: 16 });
+  for (const [stat, phrase] of [
+    ['kills', '5 kills'],
+    ['assists', '10 assists'],
+    ['cs', '100 last hits'],
+    ['level', 'Level 16'],
+  ] as const) {
+    const line = say('Player milestone', 'feeView', [], 0, { report: { kind: 'milestone', stat } });
+    expect(line.text).toContain(phrase);
+    expect(words(line)?.[0]).toContain('Blue’s Fee');
+    expect(isAnalyst(line)).toBe(true);
+  }
+  const reward = say('Bounty', 'bounty', [], 0, {
+    report: { kind: 'kill', killer: h, victim: g.heroes[6], bounty: 400 },
+  });
+  expect(reward.text).toBe('That shutdown’s worth 400 gold.');
+  const recap = say('Fight recap', 'tradeCount', [22, 19], 0, {
+    report: { kind: 'fight', kills: [1, 3] },
+  });
+  expect(recap.text).toBe('Red takes that fight, 3 to 1.');
+  expect(words(recap)).toEqual(['Red takes that fight,', 'Three to one.']);
 });
 
 it('uses whole small scores and reads compound numbers, ties and red leads in the right order', () => {

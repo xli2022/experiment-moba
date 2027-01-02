@@ -7,7 +7,8 @@ import type { Call } from './narration';
 // Keep match facts separate from the caption. They follow the play if a
 // different voice cuts in, and are read only when the line goes on air.
 export type Report =
-  | { kind: 'kill'; killer: Unit; victim: Unit; chain?: number }
+  | { kind: 'kill'; killer: Unit; victim: Unit; chain?: number; bounty?: number }
+  | { kind: 'milestone'; stat: 'kills' | 'assists' | 'cs' | 'level' }
   | { kind: 'duel'; pair: [Unit, Unit]; wins: [number, number] }
   | { kind: 'fight'; kills: [number, number] }
   | { kind: 'gold'; team: number; peak: number }
@@ -44,8 +45,8 @@ const part = (key: string, pause = 0): Phrase => {
     parts: [{ track: 'live', start, seconds, analyst: role === 1, pause }],
   };
 };
-// A custom lineup may put a hero on the opposite side or create a pairing
-// outside the recorded draft. Keep the original call in those cases.
+// The shuffled draft can put a hero on a side without a matching recording.
+// Keep the original call in those cases.
 const namedPart = (key: string) => (key in live ? part(key) : undefined);
 function original(cue: Cue, pause = 0): Phrase {
   const [start, seconds, text] = commentary[cue];
@@ -89,7 +90,7 @@ function numberParts(n: number, to = false): string[] {
 const digits = (n: number) => n.toLocaleString('en-US');
 function count(
   n: number,
-  unit?: 'gold' | 'lastHits' | 'straight' | 'bank' | 'each',
+  unit?: 'gold' | 'lastHits' | 'straight' | 'bank' | 'each' | 'kills' | 'assists',
   pause = 0,
 ): Phrase {
   if (unit === 'each' && n >= 1 && n <= 10)
@@ -128,7 +129,7 @@ function teamScore(blue: number, red: number, prefix: string, tied: string): Phr
 }
 
 export class LiveCalls {
-  private heard = new Map<string, number>();
+  private heard = new Set<string>();
   private scoreTurns = 0;
   private goldTurns = 0;
   private lastStreak = -Infinity;
@@ -138,11 +139,11 @@ export class LiveCalls {
   present(line: Call, game: Game, totals: number[], gold: number): Call {
     const phrase = this.choose(line, game, totals, gold);
     if (!phrase) return line;
-    const previous = this.heard.get(phrase.text);
-    const once = line.title === 'Head to head' || line.title === 'Bounty watch';
-    if (previous !== undefined && (once || game.tick - previous < 130 * HZ)) return line;
+    // Several different cues can resolve to the very same named recording.
+    // Retire that wording for the match and let the other takes be heard.
+    if (this.heard.has(phrase.text) && line.title !== 'Victory') return line;
     if (line.title === 'Kill streak') this.lastStreak = game.tick;
-    this.heard.set(phrase.text, game.tick);
+    this.heard.add(phrase.text);
     const parts = phrase.parts;
     const duration = parts.reduce((t, p) => t + p.seconds + p.pause, 0);
     if (line.priority === 0) this.lastStat = game.tick;
@@ -173,6 +174,8 @@ export class LiveCalls {
     if (report?.kind === 'kill') {
       const { killer, victim } = report;
       const k = id(killer);
+      if (title === 'Bounty' && report.bounty)
+        return join(part('bonus'), count(report.bounty, 'gold'));
       if (!analyst && title === 'Trade') return namedPart('trade' + k);
       if (!analyst && title === 'Multi-kill' && report.chain === 2) return namedPart('double' + k);
       if (!analyst && title === 'Shutdown') return namedPart('shut' + id(victim));
@@ -190,7 +193,12 @@ export class LiveCalls {
       )
         return join(part('run' + k), count(killer.spree, 'straight'));
     }
-    if (h && title === 'In danger') return namedPart((analyst ? 'save' : 'risk') + id(h));
+    if (h && title === 'In danger') {
+      const named = namedPart((analyst ? 'save' : 'risk') + id(h));
+      if (!line.interrupt && named && this.heard.has(named.text))
+        return namedPart((analyst ? 'risk' : 'save') + id(h));
+      return named;
+    }
     if (h && title === 'Level six') return namedPart('six' + id(h));
 
     if (title === 'Score check' || (title === 'Kill comeback' && analyst))
@@ -246,12 +254,31 @@ export class LiveCalls {
     if (report?.kind === 'fight' && analyst)
       return teamScore(
         ...report.kills,
-        title === 'Earlier fight' ? 'had' : 'fightScore',
+        title === 'Earlier fight' ? 'had' : title === 'Fight recap' ? 'win' : 'fightScore',
         'levelDuel',
       );
     if (!h) return;
     const player = id(h);
-    if (!('player' + player in live)) return;
+    const named = 'player' + player in live;
+    if (report?.kind === 'milestone') {
+      const { stat } = report;
+      // The host has a full introduction for each hero on either team.
+      // Where the analyst lacks a name clip, let them answer with the stat.
+      if (!named) {
+        const intro = original(cue, 0.22);
+        if (stat === 'level') return join(intro, part('level'), count(h.level));
+        return join(intro, part('farm'), count(h[stat], stat === 'cs' ? 'lastHits' : stat));
+      }
+      if (stat === 'level')
+        return join(part('player' + player, 0.08), part('level'), count(h.level));
+      if (stat === 'cs') return join(part('run' + player), count(h.cs, 'lastHits'));
+      if (stat === 'assists' && h.assists < 20)
+        return join(part('run' + player), {
+          ...part('a' + h.assists),
+          text: h.assists + ' assists.',
+        });
+      return join(part('stat' + player), count(h[stat], stat));
+    }
     if (analyst && report?.kind === 'farm')
       return join(
         part(report.margin > 10 ? 'lastHitLead' : 'farmLead'),
@@ -261,7 +288,9 @@ export class LiveCalls {
       if (cue === 'starFarm') return join(part('farm'), count(h.cs, 'lastHits'));
       if (cue === 'starRich') return join(part('earned', 0.05), count(h.earned, 'gold'));
       const stats =
-        title === 'Player spotlight' ? record(h) : join(part('player' + player, 0.08), record(h));
+        title === 'Player spotlight' || !named
+          ? record(h)
+          : join(part('player' + player, 0.08), record(h));
       // Keep the analyst's explanation when it connects today's line to an earlier play.
       if (
         [
@@ -282,6 +311,7 @@ export class LiveCalls {
       }
       return stats;
     }
+    if (!named) return;
     if (title === 'Farm check') return join(part('stat' + player), count(h.cs, 'lastHits'));
     if (game.tick - this.lastStat < 14 * HZ) return;
     if (title === 'Bounty watch' && h.spree >= 3) {

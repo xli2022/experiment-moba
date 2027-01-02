@@ -1,7 +1,8 @@
 import { HZ } from '../game/commands';
 import type { Game } from '../game/game';
+import { near } from '../game/map';
 import { el, clock, dialog } from './common';
-import { isAnalyst, forPlayback } from './spoken';
+import { isAnalyst, forPlayback, secondsFor } from './spoken';
 import { icon } from './icons';
 import { Narrator, type Call } from './narration';
 import { readPreference, savePreference } from './preferences';
@@ -21,7 +22,7 @@ export const observerHud = `
   </div>`;
 
 export function observerControls() {
-  dialog(`<h2>Observation</h2><p>Watch ten bots race to destroy the opposing Nexus. The auto camera stays with live fights while the casters report action across the map.</p>
+  dialog(`<h2>Observation</h2><p>Watch ten bots race to destroy the opposing Nexus. The auto camera follows the player or play the casters are discussing.</p>
     <div class="rows">
       <div><span>Pan camera</span><b>Drag the field or minimap</b></div>
       <div><span>Zoom</span><b>Mouse wheel</b></div>
@@ -42,7 +43,6 @@ export class Observer {
   private clips = new CommentaryAudio();
   private canSynthesize = !!window.speechSynthesis && !!window.SpeechSynthesisUtterance;
   private supported = !!window.AudioContext || this.canSynthesize;
-  private started = 0;
   private active?: SpeechSynthesisUtterance;
   private failed = false;
 
@@ -72,7 +72,11 @@ export class Observer {
   }
 
   tick() {
+    const previous = this.narrator.focus;
     const line = this.narrator.tick();
+    // A late decode or a voice still finishing in another lane must never
+    // hold up the call for the new shot.
+    if (!near(previous, this.narrator.focus, 1500)) this.stop();
     if (line) this.present(line);
   }
 
@@ -120,16 +124,12 @@ export class Observer {
     savePreference('veilfall-narration', String(this.voice));
     this.soundChanged();
     const line = this.narrator.current;
-    if (this.g.tick - line.tick < 4 * HZ) this.say(line);
+    if (this.g.tick - line.tick < secondsFor(line) * HZ) this.say(line);
   }
 
   private say(call: Call) {
     if (!this.supported || !this.voice || muted || this.failed || document.hidden) return;
-    if (this.active) {
-      // A slower browser voice may still be finishing the previous phrase.
-      if (!call.interrupt && call.priority < 3 && performance.now() - this.started < 6500) return;
-      this.stop();
-    }
+    if (this.active) this.stop();
     void this.clips.play(forPlayback(call), () => this.synthesize(call));
   }
 
@@ -158,7 +158,6 @@ export class Observer {
       line.pitch = (analyst ? 1 : 0.96) + intensity * 0.02;
       line.volume = analyst ? 1 : 0.8 + intensity * 0.04;
       this.active = line;
-      this.started = performance.now();
       line.onend = () => {
         if (this.active === line) this.active = undefined;
       };
