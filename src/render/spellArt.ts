@@ -1,5 +1,6 @@
 import { HZ } from '../game/commands';
 import type { Missile } from '../game/game';
+import type { HeroId } from '../game/heroes';
 import { towards } from '../game/map';
 import { Radiance, along, lerp, out, sat, tau, up, world, type Vec } from './radiance';
 
@@ -10,6 +11,21 @@ export const ice = 0x69ebff,
 export const ivory = 0xfffbe5,
   mint = 0x62ffce,
   purple = 0xc084ff;
+
+// Carry the same colour from the windup through the projectile to contact.
+export const heroTint: Record<HeroId, number> = {
+  azura: rose,
+  bolton: ice,
+  connie: sun,
+  efrigid: ice,
+  fee: mint,
+  hogan: scarlet,
+  lancelot: sun,
+  leif: 0xff8023,
+  masamune: scarlet,
+  yan: purple,
+};
+
 // Stable variation across frames and pauses, independent of gameplay.
 export const noise = (i: number) => {
   const n = Math.sin(i * 42.751 + 2.928) * 3481.165;
@@ -27,19 +43,87 @@ export function burst(
 ) {
   const a = 1 - t;
   if (a <= 0) return;
-  f.light.sprite(p, radius * 0.84, tint, Math.max(0, 1 - t * 3) * 0.94);
-  f.star(p, radius * 0.58, tint, sat(1 - t * 3.5), seed);
+  const bright = sat(1 - t * 2.6);
+  if (count > 4) f.flare(p, Math.min(2.3, radius * 1.25), tint, bright, seed);
+  else f.star(p, radius * 0.63, tint, bright, seed);
+  if (f.reducedMotion) count = Math.ceil(count / 3);
   for (let i = 0; i < count; i++) {
     const d = noise(i + seed),
       angle = 2.4 * i + seed;
-    const r = radius * (0.36 + d * 0.64);
+    const r = radius * (0.42 + d * 0.7);
     const pos = (u: number) =>
-      along(p, angle, r * out(u), 0, r * u * (1.1 + noise(seed - i) * 0.76 - u * 1.9));
+      along(p, angle, r * out(u), 0, r * u * (1.05 + noise(seed - i) * 0.91 - u * 1.9));
     const head = pos(t);
-    const w = (0.045 + 0.05 * d) * a;
-    f.ink.line(pos(Math.max(0, t - 0.12)), head, 0.005, tint, 0, w, 0.92 * a, ivory);
-    f.light.sprite(head, w * 3.7, tint, 0.68 * a);
-    if (i % 4 === 0) f.star(head, w * 5, tint, a, angle);
+    const w = (0.052 + 0.071 * d) * a * Math.min(1.25, radius);
+    const tail = pos(Math.max(0, t - 0.18 * a));
+    f.ink.line(tail, head, 0.008, tint, 0.2 * a, w, 1 - t * t, ivory);
+    f.light.sprite(head, w * 4.2, tint, 0.78 * a);
+    if (i % 4 === 0) f.star(head, w * 5.4, tint, a, angle);
+    else if (count > 6 && i % 3 === 0)
+      f.ink.line(head, along(head, angle, w * 1.55, 0, w), w, ivory, a, 0, a, tint);
+  }
+}
+
+// Thin branching seams spread from a heavy landing, then cool from the tips.
+export function fracture(f: Radiance, p: Vec, r: number, c: number, t: number, seed: number) {
+  const fade = sat((1 - t) * 1.55);
+  const reach = r * out(sat(t * 3.7));
+  if (!fade || !reach) return;
+  for (let i = 0; i < 8; i++) {
+    const k = i * 9 + seed;
+    const angle = (i * tau) / 8 + 0.48 * noise(k);
+    const d = reach * (0.56 + 0.44 * noise(k + 1));
+    let last = p;
+    for (let j = 1; j <= 4; j++) {
+      const width = 0.042 * (5 - j);
+      const next = along(p, angle, (d * j) / 4, d * 0.23 * (noise(k + 1 + j) - 0.5));
+      f.ink.line(last, next, width * 1.58, 0x281a39, fade * 0.86, width * 1.05, fade * 0.64);
+      f.ink.line(last, next, width * 0.84, c, fade, width * 0.58, fade * 0.65, ivory);
+      if (j === 2) {
+        const fork = along(next, angle + (i % 2 ? 0.83 : -0.83), d * 0.32);
+        f.ink.line(next, fork, 0.07, c, fade, 0.005, 0.1);
+      }
+      last = next;
+    }
+  }
+}
+
+// A rolling cone of hot gas. Each tongue curls upward as the blast slows.
+export function flames(f: Radiance, p: Vec, angle: number, range: number, time: number) {
+  const clock = f.reducedMotion ? 0 : time;
+  const floor = { ...p, y: 0.1 };
+  f.ink.sprite(
+    along(floor, angle, range * 0.59),
+    range * 0.69,
+    0x971c06,
+    0.45,
+    3,
+    true,
+    -angle,
+    0.75,
+  );
+  f.pool(along(floor, angle, range * 0.42), range * 0.86, 0xff660b, 0.75);
+  for (const i of [-2, 2, -1, 1, 0]) {
+    const a = angle + i * 0.18;
+    const phase = i * 2.36 + clock * 7.3;
+    const reach = range * (1.03 - 0.07 * Math.abs(i) + Math.sin(phase) * 0.06);
+    const path = [];
+    for (let j = 0; j <= 8; j++) {
+      const u = j / 8;
+      const wave = Math.sin(phase - u * 7.5);
+      path.push(along(p, a, u * reach, u * 0.18 * wave, u * u * (0.58 + 0.46 * wave)));
+    }
+    f.ink.stream(path, 0.45, 2.15, i % 2 ? 0xff6005 : 0xff4004, 0.94, true);
+  }
+  f.flare(p, 1.2, sun, 0.86);
+  if (f.reducedMotion) return;
+  for (let i = 0; i < 27; i++) {
+    const t = (noise(i) + time * (0.92 + noise(i + 5))) % 1;
+    const dir = angle + (noise(i + 14) - 0.5) * 1.04;
+    const at = along(p, dir, range * (0.32 + t * 0.7), 0, t * t * (0.2 + noise(i + 9) * 1.55));
+    const a = Math.sin(t * Math.PI);
+    f.ink.line(along(at, dir, -0.23, 0, -0.16 * t), at, 0.018, scarlet, 0, 0.086, a, ivory);
+    f.light.sprite(at, 0.34, 0xff8e12, a);
   }
 }
 
@@ -75,9 +159,16 @@ export function slash(
     f.ink.quad(last.lip, next.lip, next.base, last.base, tint, a, 0.025);
     f.ink.quad(last.edge, next.edge, next.lip, last.lip, ivory, a, a * 0.82, tint);
     f.light.line(last.lip, next.lip, width * 0.32, tint, 0.26 * a);
+    if (width >= 0.4) {
+      const glow = Math.sin((i / n) * Math.PI) * a;
+      f.light.sprite(next.lip, width * 1.13, tint, glow * 0.38);
+      if (i > n * 0.38)
+        f.ink.line(last.base, next.base, 0.035, ivory, glow * 0.58, 0.04, glow * 0.64);
+    }
     last = next;
   }
-  f.star(last.edge, width * 0.88, tint, alpha, angle);
+  if (width >= 0.4) f.flare(last.edge, width * 1.72, tint, alpha, angle);
+  else f.star(last.edge, width * 0.88, tint, alpha, angle);
 }
 
 // The diamond and compass marks echo the brass inlay on the bridges.
@@ -151,6 +242,7 @@ export function frost(f: Radiance, p: Vec, r: number, t: number, seed: number, a
   const a = alpha * sat((1 - t) * 2.4),
     reach = r * out(sat(t * 2.7));
   f.pool(p, r * 1.48, ice, 0.44 * a);
+  f.wave(p, reach, ice, a, seed);
   f.ink.band(p, reach, 0.16, 0xbcefff, a, 0);
   for (let i = 0; i < 12; i++) {
     const angle = (i * tau) / 12 + seed;
@@ -264,10 +356,55 @@ export function shuriken(f: Radiance, p: Vec, r: number, angle: number, alpha = 
   f.light.sprite(p, r * 1.4, scarlet, alpha * 0.66);
 }
 
-// Hand-crafted profiles for each type of projectile. Only the arcing note
-// changes height along its path. Its shadow and landing zone stay on the floor.
+function forgeRam(f: Radiance, p: Vec, angle: number, redirected: boolean, time: number) {
+  const hot = redirected ? sun : 0xff6816;
+  const rock = 0x512134;
+  const crown = along(p, angle, 0.21, 0, 0.64);
+  const nose = along(p, angle, 1.39, 0, -0.25);
+  const beat = f.reducedMotion ? 0 : Math.sin(time * 15) * 0.14;
+  for (const side of [-1, 1]) {
+    // A pair of trailing jets beneath the curled horns.
+    const jet = [crown];
+    for (let i = 1; i <= 6; i++) {
+      const u = i / 6;
+      jet.push(along(crown, angle, -u * 3.4, side * u * (1.27 + beat), u * (0.52 + beat)));
+    }
+    f.ink.stream(jet, 1.14, 0.61, hot, 0.9, true);
+  }
+  f.crystal(along(p, angle, -1.8), nose, 1.03, rock, 0x99280f, hot, 1, 0.56);
+  for (const side of [-1, 1]) {
+    const cheek = along(p, angle, 0.15, side * 0.75, -0.23);
+    const brow = along(crown, angle, 0.04, side * 0.65);
+    f.ink.tri(cheek, brow, nose, rock);
+    f.ink.tri(brow, crown, nose, side > 0 ? 0xf0500a : 0xa32709);
+    const eye = along(p, angle, 0.89, side * 0.32, 0.22);
+    f.ink.line(brow, eye, 0.26, hot, 1, 0.07, 1, ivory);
+    f.star(eye, 0.39, sun);
+    const horn = [
+      crown,
+      along(crown, angle, -0.61, side * 0.74, 0.47),
+      along(crown, angle, -0.4, side * 1.37, 0.39),
+      along(crown, angle, 0.43, side * 1.53, 0.13),
+      along(crown, angle, 1.21, side * 0.92, 0.52),
+    ];
+    for (let j = 1; j < horn.length; j++) {
+      const a = horn[j - 1],
+        b = horn[j];
+      const w = 0.16 * (5 - j);
+      f.ink.line(a, b, w, rock, 1, w - 0.16);
+      f.ink.line(a, b, w * 0.76, j < 3 ? hot : sun, 1, w - 0.16, 1, j < 2 ? hot : ivory);
+      f.ink.line(a, b, 0.063, ivory, 0.88, 0.03);
+    }
+    f.star(horn[4], 0.67, hot);
+  }
+  f.crystal(crown, nose, 0.22, 0xeb4714, sun, ivory);
+  f.light.sprite(crown, 1.54, hot, 0.49);
+}
+
+// Keep shadows and landing zones on the floor even for lobbed projectiles.
 export function projectile(f: Radiance, m: Missile, now: number, dt: number, hostile = false) {
   const kind = m.kind;
+  const ram = kind === 'forgeRamIn' || kind === 'forgeRamOut';
   const head = towards(m.head, m.b, Math.round((dt * m.speed) / HZ));
   const homing = kind === 'forgeRamIn' || kind === 'explosiveCharge' || kind === 'busterShot';
   const liveDir = homing && (m.b.x !== m.head.x || m.b.z !== m.head.z);
@@ -288,7 +425,7 @@ export function projectile(f: Radiance, m: Missile, now: number, dt: number, hos
           ? purple
           : kind === 'hawk' || kind === 'explosiveCharge' || kind === 'busterShot'
             ? sun
-            : kind === 'volcanicFissure' || kind === 'forgeRamIn' || kind === 'forgeRamOut'
+            : kind === 'volcanicFissure' || ram
               ? 0xff7020
               : kind === 'undertowAxe'
                 ? mint
@@ -300,19 +437,13 @@ export function projectile(f: Radiance, m: Missile, now: number, dt: number, hos
         ? 1.05 + Math.sin(Math.PI * progress) * 2.35
         : kind === 'volcanicFissure'
           ? 0.25
-          : kind === 'forgeRamIn' || kind === 'forgeRamOut'
+          : ram
             ? 1.35
             : 1.14;
   const p = world(head, height);
-  const big =
-    kind === 'encore' ||
-    kind === 'crystalArrow' ||
-    kind === 'forgeRamIn' ||
-    kind === 'forgeRamOut' ||
-    kind === 'busterShot';
+  const big = ram || kind === 'encore' || kind === 'crystalArrow' || kind === 'busterShot';
   const small = kind === 'volley' || kind === 'iceShardShatter' || kind === 'explosiveCharge';
   const len = Math.min(traveled, big ? 6.45 : small ? 3.7 : 3.9);
-  const tail = along(p, angle, -len);
   const size = big ? 1.7 : small ? 0.53 : 1;
   f.ink.sprite(base, size * 0.84, 0x101734, 0.32, 1, true);
   f.pool(base, 1.48 * size, tint, small ? 0.18 : 0.38);
@@ -323,7 +454,6 @@ export function projectile(f: Radiance, m: Missile, now: number, dt: number, hos
     f.ink.band(point, r + 0.08, 0.11, 0xff532c, 0.96, 0.7, angle - 1.35, 2.7);
     f.ink.band(point, r + 0.12, 0.035, 0xffd68c, 0.89, 0.8, angle - 1.12, 2.24);
   }
-  f.ink.line(tail, p, 0.015, tint, 0, size * 0.43, 0.88);
   const trail =
     kind === 'encore' || kind === 'highNote' || kind === 'timeBomb'
       ? 0xb832db
@@ -331,17 +461,24 @@ export function projectile(f: Radiance, m: Missile, now: number, dt: number, hos
           kind === 'explosiveCharge' ||
           kind === 'busterShot' ||
           kind === 'volcanicFissure' ||
-          kind === 'forgeRamIn' ||
-          kind === 'forgeRamOut'
+          ram
         ? 0xff7020
         : kind === 'shuriken'
           ? 0xff2515
           : kind === 'undertowAxe'
             ? 0x26c6b8
             : 0x137aff;
-  f.ink.line(tail, p, 0.012, trail, 0, size * 0.25, 0.76);
-  f.light.line(tail, p, 0.019, tint, 0, size * 0.72, 0.35);
-  f.light.sprite(p, size * 1.26, tint, 0.57);
+  const lob = kind === 'highNote' || kind === 'timeBomb';
+  const wake = (u: number, side = 0, lift = 0) => {
+    const progress = sat(((traveled - u * len) * 100) / Math.max(1, m.maxRange));
+    const dy = lob ? 1.05 + Math.sin(progress * Math.PI) * 2.35 - height : 0;
+    return along(p, angle, -len * u, side, dy + lift);
+  };
+  const spine = Array.from({ length: small ? 3 : 9 }, (_, i) => wake(i / (small ? 2 : 8)));
+  f.ink.stream(spine, size * 0.96, size * (ram ? 1.41 : 0.08), trail, 0.92, ram);
+  f.light.stream(spine, size * 1.65, size * 0.2, tint, 0.52);
+  f.light.sprite(p, size * 1.42, tint, 0.63);
+  if (big && !ram) f.flare(p, 1.46, tint, 0.95, -angle);
   if (kind === 'volley' || kind === 'crystalArrow') {
     arrow(f, p, angle, big ? 1.98 : 0.79, big, tint);
   } else if (kind === 'shuriken') {
@@ -412,17 +549,8 @@ export function projectile(f: Radiance, m: Missile, now: number, dt: number, hos
       const root = along(base, angle, -i * 0.55, (i % 2 ? 1 : -1) * 0.26);
       f.crystal(root, up(root, 0.55 + 0.2 * noise(i)), 0.18, 0x4a160c, 0xff621a, sun);
     }
-  } else if (kind === 'forgeRamIn' || kind === 'forgeRamOut') {
-    // Colossal horned elemental magma ram stampeding through flames.
-    const c = kind === 'forgeRamOut' ? sun : 0xff6418;
-    f.crystal(along(p, angle, -1.7), along(p, angle, 1.3), 0.72, 0x61190c, c, ivory);
-    for (const side of [-1, 1]) {
-      const hornBase = along(p, angle, 0.45, side * 0.55, 0.45);
-      const hornTip = along(p, angle, 1.35, side * 1.38, 0.88);
-      f.crystal(hornBase, hornTip, 0.26, 0x7c220c, sun, ivory);
-      slash(f, along(p, angle, 0.2, side * 0.7), angle + side * 0.9, 1.85, 2.2, 0.34, c, 0.9);
-    }
-    f.star(along(p, angle, 1.15), 1.35, sun);
+  } else if (ram) {
+    forgeRam(f, p, angle, kind === 'forgeRamOut', time);
   } else if (kind === 'timeBomb') {
     const dest = world(m.b);
     f.ink.band(dest, 1.4, 0.055, purple, 0.78);
@@ -431,7 +559,18 @@ export function projectile(f: Radiance, m: Missile, now: number, dt: number, hos
     slash(f, p, time * 15, 0.7, 4.4, 0.18, sun, 0.92, 0.6);
     f.star(p, 0.68, sun);
   } else if (kind === 'undertowAxe') {
-    shuriken(f, p, 1.05, time * 20);
+    // Spin a double-edged axe around the haft.
+    const a = time * 17;
+    const joint = along(p, a, 0.42);
+    f.ink.line(along(p, a, -0.94), joint, 0.14, 0x592e23, 1, 0.18, 1, sun);
+    for (const side of [-1, 1]) {
+      const lip = along(joint, a, 0, side * 0.74);
+      for (const end of [-1, 1]) {
+        const point = along(lip, a, end * 0.58, -side * 0.14);
+        f.ink.tri(joint, lip, point, end < 0 ? 0x287087 : 0x68eede);
+        f.ink.line(lip, point, 0.09, ivory, 1, 0.045, 1, mint);
+      }
+    }
     slash(f, p, time * 20, 1.15, 5.1, 0.32, mint, 0.96);
     f.star(p, 0.72, ivory, 0.9, time * 10);
   } else if (kind === 'shockingOrb') {
@@ -456,30 +595,24 @@ export function projectile(f: Radiance, m: Missile, now: number, dt: number, hos
     }
     f.star(p, 0.65, ice);
   }
-  if (!small) {
+  if (!small && !f.reducedMotion) {
     for (const side of [-1, 1]) {
       let last = p;
       for (let j = 1; j <= 15; j++) {
         const u = j / 15,
           a = Math.PI * u * 2.35 - time * 7;
         const d = side * size * Math.sin(u * 2.3);
-        const next = along(p, angle, -u * len, Math.cos(a) * d * 0.54, Math.sin(a) * d * 0.34);
+        const next = wake(u, Math.cos(a) * d * 0.54, Math.sin(a) * d * 0.34);
         f.ink.line(last, next, 0.13 * size, trail, (1 - u) * 0.73, 0.12 * size, 1 - u, tint);
         f.ink.line(last, next, 0.041 * size, tint, 1 - u, 0.038 * size, 1 - u, ivory);
         last = next;
       }
     }
   }
-  const count = small ? 3 : big ? 22 : 11;
+  const count = f.reducedMotion ? 0 : small ? 3 : big ? 22 : 11;
   for (let i = 0; i < count; i++) {
     const u = (noise(i + m.id) + time * 2.35) % 1;
-    const s = along(
-      p,
-      angle,
-      -len * u,
-      (noise(i) - 0.5) * size * 1.36 * u,
-      (noise(i + 7) - 0.5) * u - 0.26 * u,
-    );
+    const s = wake(u, (noise(i) - 0.5) * size * 1.36 * u, (noise(i + 7) - 0.5) * u - 0.26 * u);
     f.star(s, size * (0.1 + 0.17 * noise(i)), tint, 1 - u, i);
   }
 }

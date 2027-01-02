@@ -21,7 +21,7 @@ export const observerHud = `
   </div>`;
 
 export function observerControls() {
-  dialog(`<h2>Observation</h2><p>Watch ten bots race to destroy the opposing Nexus. The camera follows the commentary until you take over.</p>
+  dialog(`<h2>Observation</h2><p>Watch ten bots race to destroy the opposing Nexus. The auto camera stays with live fights while the casters report action across the map.</p>
     <div class="rows">
       <div><span>Pan camera</span><b>Drag the field or minimap</b></div>
       <div><span>Zoom</span><b>Mouse wheel</b></div>

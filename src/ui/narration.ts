@@ -653,9 +653,59 @@ export class Narrator {
     }
   }
 
+  // A call can report something off screen. Stay with the current exchange
+  // through brief gaps between hits, even when another result goes on air.
+  private canCut(priority: number) {
+    const { tick, heroes } = this.g;
+    const hold = priority >= danger ? 0 : priority === fight ? 7 : 14;
+    if (tick - this.lastCut < hold * HZ) return false;
+    if (this.pacing.level(this.focus) > 0) return false;
+    return !heroes.some(
+      (h) =>
+        h.alive &&
+        near(h, this.focus, 1450) &&
+        (tick - h.lastHeroHit < 2 * HZ || this.g.get(h.winding)?.kind === 'hero'),
+    );
+  }
+
+  // A fresh call can select a hero on the final tick of recall. Detach
+  // immediately so the next simulation step can't move the camera to spawn.
+  private cameraTarget(focus: Point): Point {
+    const hero = this.g.heroes.find((h) => h === focus);
+    return hero && (!hero.alive || hero.recall > 0) ? { x: hero.x, z: hero.z } : focus;
+  }
+
+  private follow(next: Call) {
+    const { tick, heroes } = this.g;
+    let { focus, priority } = next;
+    if (priority === routine) {
+      // The casters may be discussing farm or items while two heroes are
+      // still trading. Prefer the fight already in frame, then one elsewhere.
+      const fighting = heroes.filter(
+        (h) =>
+          h.alive &&
+          heroes.some(
+            (e) =>
+              e.alive && e.team !== h.team && tick - h.damageLog[e.id] < 2 * HZ && near(h, e, 1350),
+          ),
+      );
+      const subject = fighting.find((h) => near(h, this.focus, 1450)) ?? fighting[0];
+      if (subject) {
+        focus = subject;
+        priority = fight;
+      }
+    }
+    const local = near(focus, this.focus, 1500);
+    const nexus = next.title === 'Victory' || (next.title === 'Base defense' && next.priority > 0);
+    if (!local && !nexus && !this.canCut(priority)) return;
+    if (!local) this.lastCut = tick;
+    this.focus = this.cameraTarget(focus);
+  }
+
   tick(): Call | undefined {
     const g = this.g;
     if (this.current.tick === g.tick || this.current.title === 'Victory') return;
+    this.focus = this.cameraTarget(this.focus);
     // Results survive the previous phrase. A stun or a warning is only
     // interesting while it is happening.
     if (this.pending) {
@@ -715,8 +765,8 @@ export class Narrator {
       }
       if (
         this.pending?.priority === fight &&
-        !near(this.pending.focus, this.focus, 1550) &&
-        g.tick - this.lastCut < 4 * HZ
+        !near(this.pending.focus, this.focus, 1500) &&
+        !this.canCut(fight)
       )
         this.pending = undefined;
 
@@ -748,7 +798,7 @@ export class Narrator {
       }
       if (!siege && !this.pending && this.current.priority >= danger) this.aftermath();
       // Answer a question over a routine hit, never over the payoff.
-      const canCut = g.tick - this.lastCut >= 7 * HZ;
+      const canCut = this.canCut(routine);
       if (!siege && this.stories.answering(this.current)) {
         if (
           !this.pending ||
@@ -779,8 +829,7 @@ export class Narrator {
       if (!this.pending && !siege && this.pacing.level(this.focus) < 2)
         this.pending = this.stories.next(this.current, this.played, canCut);
     }
-    const next =
-      this.pending ?? coverage(g, this.current, this.played, g.tick - this.lastCut >= 7 * HZ);
+    const next = this.pending ?? coverage(g, this.current, this.played, this.canCut(routine));
     return this.present(next);
   }
 
@@ -790,8 +839,7 @@ export class Narrator {
     this.played.set(next.cue, g.tick);
     this.last.set(next.title, g.tick);
     if (next.title === 'Base defense' && next.priority > 0) this.lastPush = g.tick;
-    if (!near(next.focus, this.focus, 1500)) this.lastCut = g.tick;
-    this.focus = next.focus;
+    this.follow(next);
     const voiced = this.live.present(
       { ...next, tick: g.tick },
       g,

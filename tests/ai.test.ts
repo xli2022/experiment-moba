@@ -1,16 +1,28 @@
 import { expect, it } from 'vitest';
 import { AI_GOAL, leadTarget } from '../src/game/ai';
 import { HZ, solo, type Command } from '../src/game/commands';
-import { FIRST_WAVE_TICK, Game } from '../src/game/game';
-import { ITEM } from '../src/game/items';
+import { FIRST_WAVE_TICK, Game, type Unit } from '../src/game/game';
+import { ITEM, purchase } from '../src/game/items';
 import { bases, dist2, near, pt, routePoint } from '../src/game/map';
-import { CAMP_SPAWN_TICK, DRAGON_SPAWN_TICK } from '../src/game/jungle';
+import { BARON_SPAWN_TICK, CAMP_SPAWN_TICK, DRAGON_SPAWN_TICK } from '../src/game/jungle';
 
 function step(g: Game, ...commands: Command[]) {
   g.step({ tick: g.tick, orders: commands.map((command) => ({ slot: 0, command })), leavers: [] });
 }
 function run(g: Game, ticks: number) {
   for (let i = 0; i < ticks; i++) step(g);
+}
+
+function countReversals(g: Game, bot: Unit, ticks: number) {
+  let turns = 0;
+  for (let i = 0; i < ticks; i++) {
+    const { dx, dz } = bot;
+    step(g);
+    // A change of more than 120 degrees, including across the +/- pi seam.
+    const dot = dx * bot.dx + dz * bot.dz;
+    if (dot < -0.5 * Math.hypot(dx, dz) * Math.hypot(bot.dx, bot.dz)) turns++;
+  }
+  return turns;
 }
 
 // Isolate selected heroes in Mid arena while parking all other heroes safely in their fountains.
@@ -84,6 +96,335 @@ it('kites melee threats backward during ranged auto-attack cooldowns', () => {
   expect(ranged.x).toBeLessThan(startX - 180);
   expect(melee.hp).toBeLessThan(melee.max);
   expect(melee.frost).toBeGreaterThan(0);
+});
+
+it('kites around a flanker instead of retreating directly through them', () => {
+  const g = duelSetup();
+  const bot = g.heroes[0];
+  const flanker = g.heroes[6];
+  Object.assign(bot, {
+    x: 0, z: 0, bot: true, hold: false, attackMs: 850, cooldowns: [200, 200, 200, 200],
+  });
+  Object.assign(flanker, { x: -230, z: 230 });
+  const start = dist2(bot, flanker);
+  expect(countReversals(g, bot, 7)).toBeLessThanOrEqual(1);
+  expect(dist2(bot, flanker)).toBeGreaterThan(start);
+});
+
+it('sidesteps an incoming arrow without switching sides in a narrow passage', () => {
+  const g = duelSetup();
+  const bot = g.heroes[5];
+  g.towers.find((t) => t.team === 0 && t.lane === 1 && t.tier === 1)!.hp = 0;
+  Object.assign(bot, {
+    x: -1176,
+    z: 1265,
+    bot: true,
+    hold: false,
+    cooldowns: [200, 200, 200, 200],
+  });
+  const start = pt(-2412, 2350);
+  g.missiles.push({
+    id: 9994,
+    fromId: g.heroes[0].id,
+    team: 0,
+    skillIndex: 3,
+    rank: 1,
+    kind: 'crystalArrow',
+    a: start,
+    b: pt(8654, -8882),
+    head: start,
+    speed: 1600,
+    radius: 130,
+    traveled: 0,
+    maxRange: 16000,
+    hit: new Set(),
+    groupId: 9994,
+  });
+  expect(countReversals(g, bot, 25)).toBeLessThanOrEqual(2);
+  expect(bot.hp).toBe(bot.max);
+});
+
+it('keeps pursuing around a ground bomb instead of dodging and re-entering every tick', () => {
+  const g = duelSetup();
+  const bot = g.heroes[0];
+  const foe = g.heroes[5];
+  Object.assign(bot, { x: -440, z: 0, bot: true, hold: false, cooldowns: [200, 200, 200, 200] });
+  Object.assign(g.heroes[1], { x: -500, z: 300 });
+  Object.assign(foe, { x: 550, z: 0 });
+  g.zones.push({
+    id: 9995,
+    kind: 'timeBomb',
+    fromId: g.heroes[7].id,
+    team: 1,
+    x: 0,
+    z: 0,
+    radius: 350,
+    until: 2 * HZ,
+    nextTick: 0,
+    damage: 200,
+    slowPct: 0,
+    targetId: -1,
+  });
+  expect(countReversals(g, bot, 2 * HZ)).toBeLessThanOrEqual(2);
+  expect(bot.hp).toBe(bot.max);
+  expect(bot.target).toBe(foe.id);
+  run(g, 3 * HZ);
+  expect(foe.hp).toBeLessThan(foe.max);
+});
+
+it('closes on a threat outside the defense point without turning back at the arrival radius', () => {
+  const g = duelSetup();
+  const bot = g.heroes[0];
+  const foe = g.heroes[5];
+  Object.assign(bot, {
+    x: 235,
+    z: 0,
+    bot: true,
+    hold: false,
+    aiGoal: AI_GOAL.DEFEND,
+    aiGoalX: 0,
+    aiGoalZ: 0,
+    cooldowns: [200, 200, 200, 200],
+  });
+  Object.assign(foe, { x: 1200, z: 0 });
+  expect(countReversals(g, bot, HZ - 1)).toBeLessThanOrEqual(1);
+  expect(bot.target).toBe(foe.id);
+  expect(bot.winding).toBe(foe.id);
+});
+
+it('allows an immediate turn, filters a reversal, and still responds to a dodge', () => {
+  const g = duelSetup();
+  const bot = g.heroes[0];
+  Object.assign(bot, { x: 0, z: 0, dx: 16, dz: 0, vx: 16, vz: 0, bot: true, hold: false });
+  g.botMove(bot, pt(-400, 0));
+  const turned = bot.x;
+  expect(turned).toBeLessThan(0);
+  g.tick++;
+  g.botMove(bot, pt(400, 0));
+  expect(bot.x).toBe(turned);
+  g.tick++;
+  Object.assign(bot, { aiCommitKind: 1, aiCommitUntil: g.tick + 7 });
+  g.botMove(bot, pt(400, 0));
+  expect(bot.x).toBeGreaterThan(turned);
+});
+
+it('does not alternate between a chase and dragon as an ally comes into range', () => {
+  const g = duelSetup();
+  const bot = g.heroes[7];
+  Object.assign(bot, {
+    x: 0, z: 0, bot: true, hold: false, hp: Math.round(bot.max * 0.62),
+    aiGoal: AI_GOAL.OBJECTIVE, aiGoalX: -2300, aiGoalZ: 0,
+    cooldowns: [200, 200, 200, 200],
+  });
+  Object.assign(g.heroes[6], { x: -1328, z: 0 });
+  Object.assign(g.heroes[0], { x: 920, z: 0 });
+  expect(countReversals(g, bot, HZ - 1)).toBeLessThanOrEqual(2);
+});
+
+it('keeps a clear turret exit beside the mid river wall', () => {
+  const g = duelSetup();
+  const bot = g.heroes[6];
+  const tower = g.towers.find((t) => t.team === 0 && t.lane === 1 && t.tier === 1)!;
+  Object.assign(bot, { x: -1236, z: 1902, bot: true, hold: false });
+  // The wall and second turret force a detour across the lane.
+  expect(countReversals(g, bot, 4 * HZ)).toBeLessThanOrEqual(2);
+  expect(bot.alive).toBe(true);
+  expect(near(bot, tower, tower.range + tower.radius + bot.radius)).toBe(false);
+});
+
+it('escapes a turret when a ground bomb blocks the straight exit', () => {
+  const g = duelSetup();
+  const bot = g.heroes[0];
+  const tower = g.towers.find((t) => t.team === 1 && t.lane === 1 && t.tier === 1)!;
+  Object.assign(bot, { x: 920, z: -920, bot: true, hold: false });
+  const bomb = {
+    id: 9995,
+    kind: 'timeBomb' as const,
+    fromId: g.heroes[7].id,
+    team: 1,
+    x: 584,
+    z: -584,
+    radius: 350,
+    until: 3 * HZ,
+    nextTick: 0,
+    damage: 200,
+    slowPct: 0,
+    targetId: -1,
+  };
+  g.zones.push(bomb);
+  for (let i = 0; i < 2 * HZ; i++) {
+    step(g);
+    expect(near(bot, bomb, bomb.radius + bot.radius)).toBe(false);
+  }
+  expect(bot.alive).toBe(true);
+  expect(near(bot, tower, tower.range + tower.radius + bot.radius)).toBe(false);
+});
+
+it('finishes escaping turret aggro even with a friendly minion under the tower', () => {
+  const g = duelSetup();
+  run(g, FIRST_WAVE_TICK + 1);
+  const bot = g.heroes[0];
+  const t = g.towers.find((u) => u.team === 1 && u.lane === 1 && u.tier === 1)!;
+  const m = g.units.find((u) => u.kind === 'minion' && u.team === 0)!;
+  Object.assign(m, { x: t.x - 300, z: t.z, bot: false });
+  Object.assign(bot, { x: t.x - 940, z: t.z, bot: true, hold: false });
+  Object.assign(t, { aggro: bot.id, angryUntil: g.tick + 2 * HZ });
+  expect(countReversals(g, bot, HZ)).toBeLessThanOrEqual(2);
+  expect(near(t, bot, t.range + t.radius + 115)).toBe(false);
+});
+
+it.each([
+  [5614, 86],
+  [5461, 3],
+])('holds a safe spot near a side lane turret at (%i, %i)', (x, z) => {
+  const g = duelSetup();
+  g.tick = 80 * HZ;
+  const bot = g.heroes[0];
+  Object.assign(bot, { x, z, wp: 7, bot: true, hold: false });
+  expect(countReversals(g, bot, 2 * HZ)).toBeLessThanOrEqual(2);
+});
+
+it('retreats to safety when the path behind a friendly turret is blocked', () => {
+  const g = duelSetup();
+  g.tick = 80 * HZ;
+  const bot = g.heroes[9];
+  Object.assign(g.heroes[3], { x: -35, z: -527 });
+  Object.assign(bot, {
+    x: 518,
+    z: -1636,
+    bot: true,
+    hold: false,
+    hp: 65,
+    cooldowns: [200, 200, 200, 200],
+  });
+  expect(countReversals(g, bot, 2 * HZ)).toBeLessThanOrEqual(2);
+  expect(near(bot, g.heroes[3], 1400)).toBe(false);
+});
+
+it('finishes a detour around the top lane cliff when the direct route just grazes it', () => {
+  const g = duelSetup();
+  g.tick = 80 * HZ;
+  const bot = g.heroes[5];
+  Object.assign(bot, { x: -652, z: -5354, lane: 0, wp: 4, speed: 380, bot: true, hold: false });
+  const goal = routePoint(bot.team, 0, 4);
+  const before = Math.sqrt(dist2(bot, goal));
+  expect(countReversals(g, bot, 5 * HZ)).toBeLessThanOrEqual(3);
+  expect(Math.sqrt(dist2(bot, goal))).toBeLessThan(before - 500);
+});
+
+it('passes a friendly base turret before taking a shortcut to mid', () => {
+  const g = duelSetup();
+  g.tick = 80 * HZ;
+  const bot = g.heroes[5];
+  Object.assign(bot, { x: 2961, z: -6184, lane: 1, wp: 1, speed: 380, bot: true, hold: false });
+  const goal = routePoint(bot.team, 1, 1);
+  expect(countReversals(g, bot, 5 * HZ)).toBeLessThanOrEqual(3);
+  expect(near(bot, goal, 1500)).toBe(true);
+});
+
+it('keeps pursuing a visible hero when a detour takes the bot outside its scan radius', () => {
+  const g = duelSetup();
+  g.tick = 80 * HZ;
+  const bot = g.heroes[6];
+  const foe = g.heroes[1];
+  Object.assign(foe, { x: 2745, z: -5167 });
+  Object.assign(bot, {
+    x: 3164,
+    z: -6458,
+    wp: 2,
+    bot: true,
+    hold: false,
+    aiFocusId: foe.id,
+    aiFocusUntil: g.tick + HZ,
+    chase: [pt(3180, -6580), pt(foe.x, foe.z)],
+    cooldowns: [200, 200, 200, 200],
+  });
+  expect(countReversals(g, bot, 3 * HZ)).toBeLessThanOrEqual(3);
+  expect(near(bot, foe, 1070)).toBe(true);
+});
+
+it('keeps a favorable pursuit when another enemy briefly crosses the vision boundary', () => {
+  const g = duelSetup();
+  g.tick = 80 * HZ;
+  const bot = g.heroes[7];
+  const foe = g.heroes[2];
+  const second = g.heroes[3];
+  Object.assign(bot, { x: 0, z: 0, bot: true, hold: false, cooldowns: [200, 200, 200, 200] });
+  Object.assign(foe, { x: -1100, z: 0, hp: Math.round(foe.max * 0.45) });
+  Object.assign(second, { x: -1360, z: 0 });
+  step(g);
+  expect(bot.target).toBe(foe.id);
+  expect(g.visible(bot.team, second)).toBe(true);
+  step(g);
+  expect(bot.target).toBe(foe.id);
+});
+
+it('continues a detour toward the last sighting without targeting a hero in fog', () => {
+  const g = duelSetup();
+  g.tick = 80 * HZ;
+  const bot = g.heroes[0];
+  const foe = g.heroes[5];
+  Object.assign(foe, { x: 2319, z: 4876, hp: 35, brushRevealUntil: g.tick + HZ });
+  Object.assign(bot, {
+    x: 1207,
+    z: 5638,
+    wp: 4,
+    bot: true,
+    hold: false,
+    aiFocusId: foe.id,
+    aiFocusUntil: g.tick + HZ,
+    chase: [pt(220, 5203), pt(foe.x, foe.z)],
+    cooldowns: [200, 200, 200, 200],
+  });
+  step(g);
+  expect(bot.target).toBe(foe.id);
+  expect(g.visible(bot.team, foe)).toBe(false);
+  expect(countReversals(g, bot, 10)).toBe(0);
+  expect(bot.target).toBe(-1);
+  expect(bot.x).toBeLessThan(1100);
+});
+
+it.each([
+  { x: -2477, z: 688, chasing: false },
+  { x: -2403, z: 658, chasing: true },
+])('continues around the wolf camp wall from ($x, $z)', ({ x, z, chasing }) => {
+  const g = duelSetup();
+  g.tick = CAMP_SPAWN_TICK - 1;
+  step(g);
+  const bot = g.heroes[3];
+  const camp = g.camps.find((c) => c.type === 'wolves' && c.side === bot.team)!;
+  Object.assign(bot, {
+    x,
+    z,
+    target: chasing ? camp.aliveIds.at(-1) : -1,
+    bot: true,
+    hold: false,
+    aiGoal: AI_GOAL.JUNGLE,
+    aiGoalX: camp.x,
+    aiGoalZ: camp.z,
+    aiHysteresis: g.tick + 5 * HZ,
+  });
+  expect(countReversals(g, bot, 4 * HZ)).toBeLessThanOrEqual(3);
+  expect(near(bot, camp, 450)).toBe(true);
+  expect(camp.aliveIds).toContain(bot.target);
+});
+
+it('keeps a wave target through small distance changes but switches for a last hit', () => {
+  const g = duelSetup();
+  run(g, FIRST_WAVE_TICK + 1);
+  const bot = g.heroes[0];
+  const [a, b] = g.units.filter((u) => u.kind === 'minion' && u.team === 1);
+  Object.assign(bot, { x: 0, z: 0, bot: true, hold: false, cooldowns: [200, 200, 200, 200] });
+  Object.assign(a, { x: 850, z: 0, bot: false });
+  Object.assign(b, { x: -860, z: 0, bot: false });
+  step(g);
+  expect(bot.target).toBe(a.id);
+  b.x = -780;
+  step(g);
+  expect(bot.target).toBe(a.id);
+  b.hp = 10;
+  step(g);
+  expect(bot.target).toBe(b.id);
 });
 
 it('executes precision last-hitting while Support Azura leaves CS for ADC with World Atlas', () => {
@@ -287,6 +628,115 @@ it('plays Fee (Ashe) smartly: scouts vanished enemies with Hawkshot and lands cr
   expect(g.missiles.some((m) => m.kind === 'hawk' && m.fromId === ashe.id)).toBe(true);
 });
 
+it.each([0, 1])('respects a turret shot landing %i ticks before its own shot', (lead) => {
+  const g = duelSetup();
+  run(g, FIRST_WAVE_TICK + 1);
+  const bot = g.heroes[0];
+  const tower = g.towers.find((t) => t.team === 0 && t.lane === 1 && t.tier === 1)!;
+  const [dying, available] = g.units.filter(
+    (m) => m.kind === 'minion' && m.team === 1 && m.troop === 'melee',
+  );
+  Object.assign(bot, { x: tower.x + 230, z: tower.z, bot: true, hold: false });
+  Object.assign(dying, { x: tower.x + 350, z: tower.z, hp: 10, bot: false });
+  Object.assign(available, { x: tower.x + 520, z: tower.z, hp: 38, bot: false });
+  const hit = g.tick + 1 + bot.windup + Math.round((120 * HZ) / bot.projectile);
+  const releaseAt = hit - lead - Math.round((350 * HZ) / tower.projectile);
+  Object.assign(tower, { winding: dying.id, releaseAt });
+  step(g);
+  expect(bot.winding).toBe(available.id);
+});
+
+it('thins a full enemy wave before drawing its aggro in a level-one duel', () => {
+  const g = duelSetup();
+  run(g, FIRST_WAVE_TICK + 1);
+  const bot = g.heroes[1];
+  Object.assign(bot, { x: 0, z: 0, bot: true, hold: false, cooldowns: [200, 200, 200, 200] });
+  Object.assign(g.heroes[6], { x: 200, z: 0 });
+  const wave = g.units.filter((m) => m.kind === 'minion' && m.team === 1).slice(0, 3);
+  wave.forEach((m, i) => Object.assign(m, { x: 120, z: 95 + i * 100, bot: false }));
+  const allies = g.units.filter((m) => m.kind === 'minion' && m.team === 0).slice(0, 3);
+  allies.forEach((m, i) => Object.assign(m, { x: -120, z: 95 + i * 100, bot: false }));
+  step(g);
+  expect(g.get(bot.winding)?.kind).toBe('minion');
+});
+
+it('keeps a covered siege on the turret instead of drawing its fire onto the carry', () => {
+  const g = duelSetup();
+  run(g, FIRST_WAVE_TICK + 1);
+  const tower = g.towers.find((t) => t.team === 1 && t.lane === 1 && t.tier === 1)!;
+  const bot = g.heroes[0];
+  Object.assign(bot, { x: tower.x - 530, z: tower.z, bot: true, hold: false, aiGoal: AI_GOAL.GROUP });
+  Object.assign(g.heroes[1], { x: tower.x - 550, z: tower.z + 200 });
+  Object.assign(g.heroes[5], { x: tower.x - 200, z: tower.z - 150 });
+  const wave = g.units.filter((m) => m.kind === 'minion' && m.team === 0).slice(0, 3);
+  wave.forEach((m, i) => Object.assign(m, { x: tower.x - 330, z: tower.z + i * 100, bot: false }));
+  step(g);
+  expect(bot.winding).toBe(tower.id);
+});
+
+it('leaves farm behind to recall for an urgent base defense', () => {
+  const g = duelSetup();
+  run(g, FIRST_WAVE_TICK + 1);
+  const bot = g.heroes[0];
+  Object.assign(bot, {
+    x: 0, z: 0, bot: true, hold: false, aiGoal: AI_GOAL.DEFEND,
+    aiGoalX: bases[0].x, aiGoalZ: bases[0].z,
+  });
+  const minion = g.units.find((m) => m.kind === 'minion' && m.team === 1)!;
+  Object.assign(minion, { x: 740, z: 0, hp: 15, bot: false });
+  step(g);
+  expect(bot.recall).toBeGreaterThan(0);
+  expect(bot.target).toBe(-1);
+});
+
+it('keeps the same Nexus turret while moving between two covered targets', () => {
+  const g = duelSetup();
+  run(g, FIRST_WAVE_TICK + 1);
+  const bot = g.heroes[6];
+  const towers = g.towers.filter((t) => t.team === 0 && t.tier === 4);
+  g.inhibitors.find((i) => i.team === 0)!.hp = 0;
+  const wave = g.units.filter((m) => m.kind === 'minion' && m.team === 1).slice(0, 4);
+  wave.forEach((m, i) => {
+    const t = towers[i % 2];
+    Object.assign(m, { x: t.x + 140, z: t.z + i * 70, bot: false });
+  });
+  Object.assign(bot, { x: -5692, z: 5726, bot: true, hold: false, aiGoal: AI_GOAL.GROUP });
+  step(g);
+  const target = bot.target;
+  expect(towers.some((t) => t.id === target)).toBe(true);
+  expect(countReversals(g, bot, 10)).toBeLessThanOrEqual(1);
+  expect(bot.target).toBe(target);
+});
+
+it('attacks an exposed core in range while outnumbered', () => {
+  const g = duelSetup();
+  const bot = g.heroes[0];
+  const core = g.cores[1];
+  for (const t of g.towers) if (t.team === 1 && t.tier === 4) t.hp = 0;
+  g.inhibitors.find((i) => i.team === 1)!.hp = 0;
+  Object.assign(bot, {
+    x: core.x - 500, z: core.z, bot: true, hold: false, cooldowns: [200, 200, 200, 200],
+  });
+  Object.assign(g.heroes[5], { x: bot.x, z: bot.z + 400 });
+  Object.assign(g.heroes[6], { x: bot.x + 200, z: bot.z - 400 });
+  step(g);
+  expect(bot.winding).toBe(core.id);
+});
+
+it('finishes an exposed core with one hit even at retreat health', () => {
+  const g = duelSetup();
+  const bot = g.heroes[0];
+  const core = g.cores[1];
+  for (const t of g.towers) if (t.team === 1 && t.tier === 4) t.hp = 0;
+  g.inhibitors.find((i) => i.team === 1)!.hp = 0;
+  core.hp = 1;
+  Object.assign(bot, { x: core.x - 360, z: core.z, hp: 10, bot: true, hold: false });
+  step(g);
+  expect(bot.winding).toBe(core.id);
+  run(g, HZ);
+  expect(g.winner).toBe(0);
+});
+
 it('rotates bots to defend threatened allied Nexus/Inhibitor in macro base emergency', () => {
   const g = new Game();
   // Put an enemy hero right beside Blue Nexus and simulate a hit on Blue Core
@@ -302,6 +752,43 @@ it('rotates bots to defend threatened allied Nexus/Inhibitor in macro base emerg
   run(g, HZ + 2);
   const defenders = g.heroes.filter((h) => h.team === 0 && h.aiGoal === AI_GOAL.DEFEND);
   expect(defenders.length).toBeGreaterThanOrEqual(2);
+});
+
+it('keeps a mid push together while dragon is available before plates fall', () => {
+  const g = new Game();
+  g.tick = 10 * 60 * HZ - 1;
+  const tower = g.towers.find((t) => t.team === 1 && t.tier === 1 && t.lane === 1)!;
+  const squad = g.heroes.filter((h) => h.team === 0);
+  for (const h of squad) {
+    Object.assign(h, { x: tower.x - 1150, z: tower.z + 700 + h.id * 120, level: 6 });
+    h.rebuild();
+    h.hp = h.max;
+  }
+  step(g);
+  expect(g.units.some((u) => u.monsterKind === 'drake')).toBe(true);
+  expect(squad.every((h) => h.aiGoal === AI_GOAL.GROUP && h.aiLane === 1)).toBe(true);
+});
+
+it('waits to attack a fresh Baron until backup arrives', () => {
+  const g = duelSetup();
+  const pit = g.camps.find((c) => c.type === 'baron')!;
+  pit.stage = 'baron';
+  pit.respawnAt = BARON_SPAWN_TICK;
+  g.tick = BARON_SPAWN_TICK;
+  step(g);
+  const baron = g.units.find((m) => m.monsterKind === 'baron')!;
+  const bot = g.heroes[0];
+  Object.assign(bot, {
+    x: baron.x + 310, z: baron.z, bot: true, hold: false,
+    aiGoal: AI_GOAL.OBJECTIVE, aiGoalX: pit.x, aiGoalZ: pit.z,
+    cooldowns: [200, 200, 200, 200],
+  });
+  run(g, 4);
+  expect(bot.winding).toBe(-1);
+  expect(bot.target).toBe(-1);
+  Object.assign(g.heroes[1], { x: baron.x, z: baron.z + 300 });
+  step(g);
+  expect(bot.winding).toBe(baron.id);
 });
 
 it('does not count Nexus turrets against a mid push when choosing a siege lane', () => {
@@ -415,6 +902,21 @@ it(
     expect(near(ashe, pt(drake.homeX, drake.homeZ), drake.leash)).toBe(true);
   },
 );
+
+it('saves for a completed item instead of buying unrelated components', () => {
+  const g = duelSetup();
+  const bot = g.heroes[0];
+  const items = [
+    ITEM.DORANS_BLADE, ITEM.BERSERKERS_GREAVES, ITEM.PICKAXE, ITEM.RECURVE_BOW, ITEM.DAGGER,
+  ];
+  Object.assign(bot, { bot: true, hold: false, items: [...items], gold: 300 });
+  bot.rebuild();
+  step(g);
+  expect(bot.items).toEqual(items);
+  bot.gold = purchase(items, ITEM.KRAKEN_SLAYER).cost;
+  run(g, HZ);
+  expect(bot.items).toContain(ITEM.KRAKEN_SLAYER);
+});
 
 it('sells the starter only when the final build item is affordable', () => {
   const g = duelSetup();

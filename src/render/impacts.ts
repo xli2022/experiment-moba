@@ -2,11 +2,13 @@ import { HZ } from '../game/commands';
 import type { Effect, Game, Unit, Kind } from '../game/game';
 import type { HeroId } from '../game/heroes';
 import { near } from '../game/map';
-import { along, lerp, offset, out, Radiance, sat, up, world, type Vec } from './radiance';
+import { along, front, lerp, offset, out, Radiance, sat, up, world, type Vec } from './radiance';
 import {
   arrow,
   burst,
+  fracture,
   frost,
+  heroTint,
   ice,
   ivory,
   lotus,
@@ -30,6 +32,7 @@ export interface Animation extends Effect {
   victim?: Kind;
   friendlyVictim: boolean;
   ally: boolean;
+  visibleSource: boolean;
   flurry: boolean;
   landing: boolean;
 }
@@ -78,6 +81,7 @@ export function capture(active: Animation[], g: Game, player: Unit | undefined, 
       source: from?.kind,
       victim,
       ally: from?.team === team,
+      visibleSource: seen.has(e.from),
       friendlyVictim: target?.team === team,
       flurry: !!from?.qActive,
       landing,
@@ -103,14 +107,9 @@ function attack(f: Radiance, e: Animation, t: number, at: Vec, angle: number) {
           : 0xff5258;
   const a = world(e.a, tower ? 3.82 : epic ? 3.1 : e.hero ? 1.36 : 1.04);
   const b = up(at, e.victim === 'hero' ? 1.12 : e.victim === 'tower' ? 2.38 : 0.82);
+  const tint = e.hero ? heroTint[e.hero] : c;
   if (!e.value) {
     const r = e.hero ? 1.69 : epic || e.monster === 'red' || e.monster === 'blue' ? 2.06 : 1.04;
-    const tint =
-      e.hero === 'masamune' || e.hero === 'hogan'
-        ? scarlet
-        : e.hero === 'lancelot' || e.hero === 'leif'
-          ? sun
-          : c;
     const center = lerp(a, b, 0.45);
     slash(
       f,
@@ -125,26 +124,34 @@ function attack(f: Radiance, e: Animation, t: number, at: Vec, angle: number) {
     );
     return;
   }
-  const tint =
-    e.hero === 'azura'
-      ? rose
-      : e.hero === 'yan'
-        ? purple
-        : e.hero === 'efrigid' || e.hero === 'bolton'
-          ? ice
-          : e.hero === 'fee'
-            ? mint
-            : e.hero === 'connie'
-              ? sun
-              : c;
   const fly = (u: number) =>
     up(lerp(a, b, u), 4 * u * (1 - u) * (tower ? 0.9 : e.hero ? 0.18 : 0.48));
   const head = fly(t);
   const scale = tower ? 1.4 : epic ? 1.28 : e.hero ? 0.86 : 0.54;
   f.pool({ ...head, y: 0.09 }, scale, tint, 0.35);
   const last = fly(sat(t - 0.3));
-  f.ink.line(last, head, 0.009, tint, 0, scale * 0.29, 0.86);
-  f.light.line(last, head, 0.012, tint, 0.03, scale * 0.49, 0.47);
+  if (tower || epic || e.hero) {
+    const span = Math.min(
+      t,
+      0.24 / e.duration,
+      4.8 / Math.max(1, Math.hypot(a.x - b.x, a.z - b.z)),
+    );
+    const arc = Array.from({ length: 8 }, (_, i) => fly(t - (span * i) / 7));
+    f.ink.stream(arc, scale * 0.78, 0.04, tint, 0.94);
+    f.light.stream(arc, scale * 1.48, 0.22, tint, 0.58);
+    f.flare(front(a, 0.65), scale * 1.04, tint, sat(1 - t * e.duration * 7), -angle);
+    if (!f.reducedMotion) {
+      for (let j = 0; j < (tower ? 9 : 5); j++) {
+        const k = e.start + j;
+        const u = (noise(k) + t * 1.6) % 1;
+        const q = along(fly(t - u * span), angle, 0, (noise(k + 7) - 0.5) * scale * u, u * 0.34);
+        f.star(q, (0.13 + 0.18 * noise(k + 5)) * scale, tint, (1 - u) * sat(t * 5), j);
+      }
+    }
+  } else {
+    f.ink.line(last, head, 0.009, tint, 0, scale * 0.29, 0.86);
+    f.light.line(last, head, 0.012, tint, 0.03, scale * 0.49, 0.47);
+  }
   f.light.sprite(head, scale * 0.82, tint, 0.76);
   if (epic) {
     // Vary the path and size of each ember along the projectile's arc.
@@ -226,6 +233,7 @@ function lightning(f: Radiance, p: Vec, t: number, seed: number, color = sun) {
   const alpha = sat(1 - t * 1.62);
   const edge = color === ice ? 0x269eff : 0xff9c14;
   let last = p;
+  const path = [p];
   for (let i = 1; i <= 9; i++) {
     const next = offset(
       p,
@@ -235,7 +243,7 @@ function lightning(f: Radiance, p: Vec, t: number, seed: number, color = sun) {
     );
     f.ink.line(last, next, 0.34, edge, alpha * 0.84);
     f.ink.line(last, next, 0.12, ivory, alpha);
-    f.light.line(last, next, 0.69, color, alpha * 0.58);
+    path.push(next);
     if (i % 3 === 2) {
       const elbow = offset(last, i % 2 ? -0.76 : 0.76, -0.2, 0.2);
       f.ink.line(last, elbow, 0.073, ivory, alpha);
@@ -251,9 +259,40 @@ function lightning(f: Radiance, p: Vec, t: number, seed: number, color = sun) {
     }
     last = next;
   }
+  f.light.stream(path, 2.1, 1.18, color, alpha * 0.86);
+  f.flare(front(up(p, 0.55), 1.25), 2.6, color, alpha, 0.18);
   f.pool(p, 2.58, color, alpha);
+  fracture(f, p, 2.36, edge, t, seed);
   f.ink.band(p, 2.1 * out(t), 0.36, color, 1 - t, 0);
   burst(f, up(p, 0.22), t, color, 2.19, 18, seed);
+}
+
+function arcaneBeam(f: Radiance, start: Vec, end: Vec, t: number, seed: number) {
+  const a = 1 - t * t;
+  const width = 0.2 + 0.8 * (1 - t) ** 2;
+  const dir = Math.atan2(end.z - start.z, end.x - start.x);
+  const clock = f.reducedMotion ? 0 : t;
+  const path = Array.from({ length: 17 }, (_, i) => lerp(start, end, i / 16));
+  f.ink.stream(path, width * 2.7, width * 1.55, 0x1354fb, a);
+  f.light.stream(path, width * 4.7, width * 2.4, ice, a * 0.69);
+  f.ink.line(start, end, 0.64 * width, 0x1fbfff, a, 0.45 * width, a);
+  f.ink.line(start, end, 0.31 * width, ivory, a, 0.17 * width, a);
+  for (const side of [-1, 1]) {
+    let last = start;
+    for (let i = 1; i < path.length; i++) {
+      const u = i / (path.length - 1);
+      const wave = Math.sin(u * Math.PI) * (0.14 + width);
+      const jitter = noise(i * side + seed) * 0.64 + 0.14;
+      const cross = side * wave * (jitter + 0.21 * Math.sin(17 * u - clock * 19));
+      const point = along(path[i], dir, 0, cross, wave * (noise(i + seed + 9) - 0.5));
+      f.ink.line(last, point, 0.055, ice, a * 0.82, 0.037, a, ivory);
+      if (i % 4 === 2) f.star(point, 0.56 * wave, ice, a, dir);
+      last = point;
+    }
+  }
+  f.flare(front(start, 0.74), 1.84 * width, ice, a, -dir);
+  f.flare(front(end, 0.91), 2.16 * width, ice, a, -dir);
+  burst(f, end, t, ice, 2.2, 16, seed);
 }
 
 function cast(f: Radiance, e: Animation, t: number, a: Vec, b: Vec, angle: number, time: number) {
@@ -262,6 +301,8 @@ function cast(f: Radiance, e: Animation, t: number, a: Vec, b: Vec, angle: numbe
   const seed = e.from + e.start;
   if (e.hero === 'lancelot') {
     if (i === 3) {
+      fracture(f, b, 3.1, 0xff9820, t, seed);
+      f.wave(b, 3.28 * out(t), sun, alpha);
       judgment(f, b, 0.02, sat((0.83 - t) * 2.64));
       f.pool(b, 3.67, 0xff840a, alpha * 0.9);
       f.ink.band(b, 2.46 * out(t), 0.55, 0xffb41b, alpha, 0);
@@ -318,9 +359,10 @@ function cast(f: Radiance, e: Animation, t: number, a: Vec, b: Vec, angle: numbe
       sigil(f, a, 1.95 * out(t), time * 2, sun, alpha);
       burst(f, up(a, 0.75), t, sun, 1.85, 16, seed);
     } else if (e.landing) {
-      const r = i === 1 ? 3.5 : i === 2 ? 3.2 : 2.6;
+      const r = i === 1 ? 3.5 : i === 2 ? (e.victim === 'tower' ? 6 : 3) : 2.6;
       const c = i === 1 ? mint : sun;
       f.pool(b, r, c, 0.55 * alpha);
+      f.wave(b, r * out(t), c, alpha);
       f.ink.band(b, r * out(t), 0.42, c, alpha, 0);
       burst(f, up(b, 0.45), t, c, r * 0.85, 22, seed);
     } else if (i === 1) {
@@ -329,6 +371,8 @@ function cast(f: Radiance, e: Animation, t: number, a: Vec, b: Vec, angle: numbe
     }
   } else if (e.hero === 'leif') {
     if (i === 2 && e.landing) {
+      fracture(f, b, 3.7, 0xff6b11, t, seed);
+      f.wave(b, 3.6 * out(t), 0xff9138, alpha);
       f.pool(b, 3.6, 0xff6e1a, 0.68 * alpha);
       f.ink.band(b, 3.6 * out(t), 0.58, sun, alpha, 0);
       burst(f, up(b, 0.3), t, 0xff7020, 3.5, 26, seed);
@@ -342,6 +386,7 @@ function cast(f: Radiance, e: Animation, t: number, a: Vec, b: Vec, angle: numbe
   } else if (e.hero === 'yan') {
     if (i === 0 && e.landing) {
       f.pool(b, 3.5, purple, 0.56 * alpha);
+      f.wave(b, 3.5 * out(t), purple, alpha);
       sigil(f, b, 3.5 * out(t), -time * 2, sun, alpha, 8);
       f.ink.band(b, 3.5 * out(t), 0.45, purple, alpha, 0);
       burst(f, up(b, 0.4), t, purple, 3.1, 24, seed);
@@ -369,18 +414,7 @@ function cast(f: Radiance, e: Animation, t: number, a: Vec, b: Vec, angle: numbe
     }
   } else if (e.hero === 'bolton') {
     if (i === 0 && !e.primaryCast) {
-      // Q2 Arcanopulse blinding piercing lightning beam from a to b!
-      const s = up(a, 1.15),
-        end = up(b, 1.15);
-      f.light.line(s, end, 1.45, ice, alpha * 0.72, 1.45, alpha * 0.72);
-      f.ink.line(s, end, 0.64, 0x229eff, alpha * 0.9, 0.64, alpha * 0.9);
-      f.ink.line(s, end, 0.24, ivory, alpha, 0.24, alpha);
-      for (let k = 0; k < 6; k++) {
-        const u = k / 5;
-        const mid = offset(lerp(s, end, u), (noise(seed + k) - 0.5) * 0.7, 0.15, (noise(k) - 0.5) * 0.7);
-        f.star(mid, 0.85, ice, alpha);
-      }
-      burst(f, end, t, ice, 2.2, 16, seed);
+      arcaneBeam(f, up(a, 1.15), up(b, 1.15), t, seed);
     } else if (e.landing && (i === 1 || i === 3)) {
       lightning(f, b, t, seed, ice);
       const r = i === 1 ? 2.75 : 2.0;
@@ -391,17 +425,8 @@ function cast(f: Radiance, e: Animation, t: number, a: Vec, b: Vec, angle: numbe
     }
   }
   if (!e.landing && t < 0.48) {
-    const tint =
-      e.hero === 'azura'
-        ? rose
-        : e.hero === 'yan'
-          ? purple
-          : e.hero === 'masamune' || e.hero === 'hogan'
-            ? scarlet
-            : e.hero === 'lancelot' || e.hero === 'leif' || e.hero === 'connie'
-              ? sun
-              : ice;
-    f.star(along(up(a, 1.38), angle, 0.74), 1.05, tint, 1 - t / 0.48);
+    const tint = e.hero ? heroTint[e.hero] : ice;
+    f.flare(front(along(up(a, 1.38), angle, 0.74), 0.46), 1.1, tint, 1 - t / 0.48, -angle);
   }
 }
 
@@ -441,22 +466,34 @@ export function impact(f: Radiance, e: Animation, t: number, now: number, target
       break;
     case 'hit': {
       if (t > 0.54) break;
-      const c =
-        e.hero === 'fee' || e.hero === 'efrigid' || e.hero === 'bolton'
-          ? ice
-          : e.hero === 'azura'
-            ? rose
-            : e.hero === 'yan'
-              ? purple
-              : e.hero === 'lancelot' || e.hero === 'leif' || e.hero === 'connie'
-                ? sun
-                : e.hero === 'masamune' || e.hero === 'hogan'
-                  ? scarlet
-                  : color;
+      const c = e.hero ? heroTint[e.hero] : color;
       const big = e.value >= 140 || e.crit;
-      const p = up(b, e.victim === 'tower' ? 1.96 : e.victim === 'hero' ? 1.24 : 0.88);
-      const intensity = big ? 1.8 : e.hero ? 1.19 : 0.75;
-      burst(f, p, t / 0.54, c, intensity, big ? 12 : e.hero ? 6 : 3, seed);
+      const heroHit = e.victim === 'hero';
+      const u = t / 0.54;
+      const direction = e.visibleSource ? angle : seed;
+      const p = front(
+        up(b, e.victim === 'tower' ? 1.96 : heroHit ? 1.24 : 0.88),
+        heroHit ? 1.18 : e.victim === 'tower' ? 1.62 : 0.55,
+      );
+      const intensity = big ? 1.83 : e.hero ? 1.24 : 0.7;
+      burst(f, p, u, c, intensity, big ? 12 : e.hero ? 6 : 3, seed);
+      if (heroHit && (big || e.hero || e.source === 'tower')) {
+        const fade = (1 - u) ** 2;
+        f.pool(b, intensity * 1.74, c, 0.7 * fade);
+        if (big) f.wave(b, 2.1 * out(u), c, fade);
+        // A sharp leading cut carries the attack's momentum through contact.
+        if (!f.reducedMotion) {
+          const reach = intensity * (e.crit ? 1.45 : 1.04) * out(sat(u * 2.5 + 0.15));
+          for (const side of e.crit ? [-1, 1] : [1]) {
+            const a = direction + (e.crit ? side * 0.66 : 0);
+            const q = along(p, a, reach, 0, reach * 0.3);
+            const base = along(p, a, -reach * 0.86, 0, -reach * 0.22);
+            f.ink.line(base, p, 0.01, c, 0, intensity * 0.18, fade, ivory);
+            f.ink.line(p, q, intensity * 0.18, ivory, fade, 0.01, 0.21 * fade, c);
+            f.light.line(base, q, 0.025, c, fade, 0.13, 0.22 * fade);
+          }
+        }
+      }
       if (big && e.hero === 'fee' && e.dmgType === 'magic') frost(f, b, 2.5, t / 0.54, seed);
       if (big && e.hero === 'masamune' && e.dmgType === 'magic') {
         const fade = 1 - t / 0.54;
@@ -475,11 +512,19 @@ export function impact(f: Radiance, e: Animation, t: number, now: number, target
       break;
     case 'heal':
       if (e.value > 0) {
-        f.pool(b, 1.56, mint, 0.4 * alpha);
-        for (let i = 0; i < 3; i++) {
-          const p = along(b, i * 2.4 + seed, 0.87, 0, t * 1.74 + 0.39);
-          f.star(p, 0.48, mint, alpha);
-          f.ink.line(p, up(p, -0.36), 0.045, mint, alpha, 0.016, 0);
+        const large = e.value >= 50;
+        f.pool(b, large ? 2.2 : 1.51, mint, 0.45 * alpha);
+        if (large) f.wave(b, 1.85 * out(t), mint, alpha);
+        const count = large && !f.reducedMotion ? 5 : 2;
+        for (let i = 0; i < count; i++) {
+          const angle = i * 2.4 + seed + (f.reducedMotion ? 0 : t * 1.78);
+          const p = front(along(b, angle, 1.04, 0, 0.26 + t * (1.67 + noise(i))), 0.74);
+          const a = alpha * sat(t * 7);
+          f.star(p, 0.46, mint, a);
+          if (large && i % 2 === 0) {
+            f.ink.line(up(p, -0.29), up(p, 0.29), 0.098, mint, a);
+            f.ink.line(offset(p, -0.17, 0, 0), offset(p, 0.17, 0, 0), 0.098, mint, a);
+          } else f.ink.line(p, up(p, -0.36), 0.045, mint, a, 0.016, 0);
         }
       }
       break;
@@ -489,11 +534,27 @@ export function impact(f: Radiance, e: Animation, t: number, now: number, target
     case 'fall':
       if (e.victim === 'hero') {
         const c = e.friendlyVictim ? ice : 0xff595c;
+        f.wave(b, 3.2 * out(t), c, (1 - t) * 0.92);
         pillar(f, b, 9.1, 1.05, c, alpha, time);
-        f.star(up(b, t * t * 6 + 0.67), 1.37, c, alpha);
+        const soul = front(up(b, t * t * 7.6 + 0.67), 0.92);
+        f.flare(soul, 1.89, c, alpha);
+        f.light.stream([soul, lerp(soul, b, 0.5), b], 0.74, 0.12, c, alpha);
+        if (!f.reducedMotion) {
+          for (let i = 0; i < 14; i++) {
+            const a = i * 2.4 + t * 2.9;
+            const height = (1.6 + 6 * noise(i)) * t * t;
+            const mote = along(b, a, (0.51 + noise(i + 5)) * (1 - t), 0, 0.28 + height);
+            f.ink.line(up(mote, -0.48 * t), mote, 0.01, c, 0, 0.068, alpha, ivory);
+            f.star(mote, 0.27, c, alpha, a);
+          }
+        }
         f.ink.band(b, 2.05 * out(t), 0.33, c, alpha, 0);
       } else {
         const large = e.victim === 'tower' || e.victim === 'core' || e.victim === 'inhibitor';
+        if (large) {
+          fracture(f, b, 4.1, sun, t, seed);
+          f.wave(b, 4.8 * out(t), sun, alpha);
+        }
         debris(f, b, t, color, large, seed);
         burst(
           f,

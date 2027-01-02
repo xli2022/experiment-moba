@@ -12,7 +12,7 @@ import type { Transport } from './transport';
 export interface Player extends Seat {
   id: string;
 }
-export const PROTOCOL = 13;
+export const PROTOCOL = 15;
 export const TIMEOUT = 12000;
 // A client can start waiting a frame earlier than the host. Allow time for
 // the host to drop an absent guest and deliver the resulting turn.

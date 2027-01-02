@@ -644,13 +644,17 @@ for (let i = 0; i < nodeCount; i++) {
   }
 }
 
-export function findPath(a: Point, destination: Point, team = -1): Point[] {
+export function findPath(a: Point, destination: Point, team = -1, pad = 0): Point[] {
   const start = inWall(a, 0, team) ? clearTrees(pt(a.x, a.z), team) : a;
   const b = clearTrees(pt(destination.x, destination.z), team);
-  if (!wallBlocks(start, b, team)) return [b];
+  // Units pushed against a wall must still be able to leave it, and a
+  // destination on a wall's edge must remain reachable.
+  const startPad = pad && inWall(start, pad, team) ? 0 : pad;
+  const endPad = pad && inWall(b, pad, team) ? 0 : pad;
+  if (!wallBlocks(start, b, team, Math.min(startPad, endPad))) return [b];
   const graph = team === 0 ? linksTeam0 : team === 1 ? linksTeam1 : linksNeutral;
   const scores = nodes.map((p) =>
-    wallBlocks(start, p, team) ? Infinity : length(start.x - p.x, start.z - p.z),
+    wallBlocks(start, p, team, startPad) ? Infinity : length(start.x - p.x, start.z - p.z),
   );
   const prev = nodes.map(() => -1),
     seen = new Uint8Array(nodeCount);
@@ -669,17 +673,19 @@ export function findPath(a: Point, destination: Point, team = -1): Point[] {
     seen[index] = 1;
     const p = nodes[index],
       cost = low + length(p.x - b.x, p.z - b.z);
-    if (cost < best && !wallBlocks(p, b, team)) {
+    if (cost < best && !wallBlocks(p, b, team, endPad)) {
       goal = index;
       best = cost;
     }
     for (const edge of graph[index]) {
       if (low + edge.d < scores[edge.i]) {
+        if (pad && wallBlocks(p, nodes[edge.i], team, pad)) continue;
         scores[edge.i] = low + edge.d;
         prev[edge.i] = index;
       }
     }
   }
+  if (goal === -1 && pad) return findPath(start, b, team);
   const path = [b];
   for (let i = goal; i !== -1; i = prev[i]) path.unshift(nodes[i]);
   return path;

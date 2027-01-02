@@ -418,6 +418,7 @@ export class Unit {
   aiCommitX = 0;
   aiCommitZ = 0;
   aiCommitUntil = -1000;
+  aiTurnUntil = -1000;
   aiStrafeDir = 1;
   aiStrafeUntil = -1000;
   damageLog: number[] = Array(10).fill(-1000);

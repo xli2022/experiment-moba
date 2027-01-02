@@ -93,8 +93,10 @@ export {
 import {
   buildAiCache,
   estimateBasicDamage,
+  holdBotTurn,
   planTeamMacro,
   smartBotBuild,
+  steerAroundHazards,
   stepBot,
   type AiCache,
   type BotHost,
@@ -4019,10 +4021,10 @@ export class Game implements BotHost {
   }
   botMove(u: Unit, dest: Point) {
     if (u.hero === 'bolton' && u.rBarrageShots > 0) this.cancelBoltonR(u);
-    this.move(u, dest);
+    this.move(u, steerAroundHazards(this, u, dest), true);
   }
   botMarch(u: Unit, back = false, lane = u.lane) {
-    this.march(u, back, lane);
+    this.botMove(u, this.marchPoint(u, back, lane));
   }
   botStrike(u: Unit, v: Unit) {
     this.strike(u, v);
@@ -4377,6 +4379,7 @@ export class Game implements BotHost {
       u.aiFocusUntil = -1000;
       u.aiCommitKind = 0;
       u.aiCommitUntil = -1000;
+      u.aiTurnUntil = -1000;
       u.vx = 0;
       u.vz = 0;
       u.wp = 1;
@@ -4468,14 +4471,20 @@ export class Game implements BotHost {
     }
   }
 
-  private move(u: Unit, dest: Point) {
-    if (u.root > 0 || u.stasis > 0) return;
-    let aim = dest;
-    let steeredByBuilding = false;
+  blockingBuilding(u: Unit, dest: Point): Unit | undefined {
     for (const t of this.buildings) {
       if (!t.alive || !near(t, u, t.radius + 220)) continue;
       const r = t.radius + u.pathRadius + 20;
-      if (near(dest, t, r) || !segmentHits(u, dest, t, r)) continue;
+      if (!near(dest, t, r) && segmentHits(u, dest, t, r)) return t;
+    }
+  }
+
+  private move(u: Unit, dest: Point, botOrder = false) {
+    if (u.root > 0 || u.stasis > 0) return;
+    let aim = dest;
+    const t = this.blockingBuilding(u, dest);
+    if (t) {
+      const r = t.radius + u.pathRadius + 20;
       const x = dest.x - u.x,
         z = dest.z - u.z;
       const aimLen = length(x, z) || 1;
@@ -4490,13 +4499,11 @@ export class Game implements BotHost {
       const perp = chooseLeft ? pt(-z, x) : pt(z, -x);
       const edge = towards(pt(0, 0), perp, r + 52, true);
       aim = pt(t.x + edge.x, t.z + edge.z);
-      steeredByBuilding = true;
-      break;
     }
     // Smooth forward-biased local steering around blocking minions & champions (skipped when Ghosted!)
     // Combines all nearby blockers ahead into a gentle lateral curve instead of snapping 90 deg to one unit,
     // eliminating left-right-left-right spinning when walking through allied minion waves.
-    if (!steeredByBuilding && !u.ghosted && (u.kind === 'hero' || u.target >= 0)) {
+    if (!t && !u.ghosted && (u.kind === 'hero' || u.target >= 0)) {
       const dx = aim.x - u.x,
         dz = aim.z - u.z;
       const aimLen = Math.sqrt(dx * dx + dz * dz);
@@ -4539,6 +4546,7 @@ export class Game implements BotHost {
       }
     }
     const p = clearTrees(towards(u, aim, u.distancePerTick), u.team);
+    if (botOrder && holdBotTurn(u, p, this.tick)) return;
     const moved = length(p.x - u.x, p.z - u.z);
     if (moved > 0 && u.kind === 'hero' && hasPassive(u.items, 'deadmans')) {
       u.deadmansStacks = Math.min(100, u.deadmansStacks + 2);
@@ -4647,15 +4655,14 @@ export class Game implements BotHost {
     }
   }
 
-  private march(u: Unit, back = false, lane = u.lane) {
+  private marchPoint(u: Unit, back = false, lane = u.lane) {
     const point = (i: number) => routePoint(u.team, lane, i);
     if (back) {
       if (u.wp > 1 && near(u, point(u.wp - 1), 240)) u.wp--;
-      this.move(u, point(u.wp - 1));
-    } else {
-      if (u.wp < LANE_LAST && near(u, point(u.wp), 240)) u.wp++;
-      this.move(u, point(u.wp));
+      return point(u.wp - 1);
     }
+    if (u.wp < LANE_LAST && near(u, point(u.wp), 240)) u.wp++;
+    return point(u.wp);
   }
 
   private auto(u: Unit, cache: AiCache) {
@@ -4673,7 +4680,7 @@ export class Game implements BotHost {
     if (u.kind === 'tower' && !v) u.focus = -1;
     if (!u.structure) {
       if (!v) {
-        this.march(u);
+        this.move(u, this.marchPoint(u));
         return;
       }
       if (!near(u, v, u.effectiveRange + u.radius + v.radius)) {
@@ -4949,6 +4956,7 @@ export class Game implements BotHost {
         u.aiCommitX,
         u.aiCommitZ,
         u.aiCommitUntil,
+        u.aiTurnUntil,
         u.aiStrafeDir,
         u.aiStrafeUntil,
         u.intervalMs,

@@ -1,8 +1,10 @@
 import { HZ } from '../game/commands';
 import type { Game, Unit, Zone } from '../game/game';
 import { brushAt } from '../game/map';
-import { Radiance, along, offset, sat, tau, up, world, type Vec } from './radiance';
+import { Radiance, along, front, offset, sat, tau, up, world, type Vec } from './radiance';
 import {
+  flames,
+  heroTint,
   ice,
   ivory,
   mint,
@@ -21,6 +23,7 @@ import {
 // moving target, turn back on itself, or disappear into fog mid-flight.
 export class DashTrail {
   private samples: { pos: Vec; tick: number }[] = [];
+  private tint = scarlet;
   update(u: Unit, tick: number, visible: boolean) {
     const step = Math.hypot(u.vx, u.vz);
     if (!visible || !u.alive || step > 200) {
@@ -28,23 +31,32 @@ export class DashTrail {
       return;
     }
     while (this.samples.length && this.samples[0].tick <= tick - 6) this.samples.shift();
-    if (step > 44) this.samples.push({ pos: world({ x: u.x - u.vx, z: u.z - u.vz }, 1.1), tick });
+    if (step > 44) {
+      this.tint = u.hero === 'connie' ? mint : u.hero === 'leif' ? 0xff7416 : scarlet;
+      this.samples.push({ pos: world({ x: u.x - u.vx, z: u.z - u.vz }, 1.1), tick });
+    }
   }
   draw(f: Radiance, pos: Vec, now: number) {
     if (!this.samples.length) return;
     const head = up(pos, 1.1);
     const last = this.samples[this.samples.length - 1];
-    for (const side of [-1, 0, 1]) {
+    const strength = sat(1 - (now - last.tick) / 6);
+    const path = [head];
+    for (let i = this.samples.length - 1; i >= 0; i--) path.push(this.samples[i].pos);
+    f.ink.stream(path, 1.35, 0.05, this.tint, 0.81 * strength);
+    f.light.stream(path, 2.1, 0.12, this.tint, 0.42 * strength);
+    if (f.reducedMotion) return;
+    for (const side of [-1, 1]) {
       let end = offset(head, 0, side * 0.41, side * 0.21);
-      let power = sat(1 - (now - last.tick) / 6);
+      let power = strength;
       for (let i = this.samples.length - 1; i >= 0; i--) {
         const pt = this.samples[i],
           age = (now - pt.tick) / 6;
         const start = offset(pt.pos, 0, side * (0.4 + 0.36 * age), side * 0.35);
         const next = i ? sat(1 - age) : 0;
-        f.ink.line(start, end, 0.23 * next, purple, next, 0.37 * power, power, scarlet);
-        f.light.line(start, end, 0.41 * next, scarlet, next * 0.36, 0.61 * power, 0.58 * power);
-        f.ink.line(start, end, 0.045, ivory, next, 0.086, power);
+        f.ink.line(start, end, 0.12 * next, this.tint, next, 0.24 * power, power, this.tint);
+        f.ink.line(start, end, 0.021, ivory, next, 0.061, power);
+        f.star(start, 0.28 * power, this.tint, power, pt.tick);
         end = start;
         power = next;
       }
@@ -159,7 +171,34 @@ function smoke(f: Radiance, p: Vec, r: number, time: number, fire: boolean, alph
     slash(f, p, (i * tau) / 3 + time * 0.8, r, 1.87, 0.19, rim, alpha * 0.63, 0.28);
 }
 
-function zone(f: Radiance, z: Zone, time: number, enemy: boolean) {
+// The outside edge is fixed at the damage radius. A second, brighter stroke
+// fills clockwise from twelve o'clock as the delayed hit approaches.
+function countdown(f: Radiance, p: Vec, r: number, charge: number, c: number, clock = false) {
+  const edge = clock ? sun : ivory;
+  f.ink.sprite(p, r, 0x241133, 0.56, 3, true);
+  f.ink.band(p, r, r * 0.74, c, 0.45 + charge * 0.24, 0);
+  f.ink.band(p, r, 0.067, c, 1);
+  if (charge > 0) {
+    f.ink.band(p, r - 0.085, 0.066, edge, 0.96, 0.75, -tau / 4, charge * tau);
+    f.star(along(p, (charge - 0.25) * tau, r - 0.12), 0.48, edge);
+  }
+  const count = clock ? 12 : 8;
+  for (let i = 0; i < count; i++) {
+    const angle = (i / count - 0.25) * tau;
+    const major = i % (count / 4) === 0;
+    const tint = i / count < charge ? edge : c;
+    const a = along(p, angle, r - 0.19);
+    const b = along(a, angle, major ? -0.36 : -0.17);
+    f.ink.line(a, b, major ? 0.095 : 0.05, tint, 1, 0.046, 0.9);
+    if (!clock && major) {
+      for (const side of [-1, 1])
+        f.ink.line(along(a, angle, -0.08, side * 0.21), b, 0.044, ivory, 0.65, 0.07, 1);
+    }
+  }
+  f.pool(p, r * 1.2, c, 0.26 + 0.46 * charge);
+}
+
+function zone(f: Radiance, z: Zone, time: number, enemy: boolean, from: Unit | undefined) {
   const p = world(z),
     r = z.kind === 'shrine' ? 3.2 : z.radius / 100;
   const remain = z.until / HZ - time,
@@ -217,6 +256,15 @@ function zone(f: Radiance, z: Zone, time: number, enemy: boolean) {
       }
       break;
     case 'vision': {
+      // Barrage reveals a much wider area than it damages. Distinguish that
+      // sight line from the blast warning and reserve the hawk for Fee.
+      if (from?.hero === 'bolton') {
+        for (let i = 0; i < 12; i++) {
+          const angle = (i * tau) / 12;
+          f.ink.band(p, r, 0.046, enemy ? 0xffb695 : ice, 0.45 * alpha, 0.16 * alpha, angle, 0.38);
+        }
+        return;
+      }
       const bird = up(p, 2.22 + 0.15 * Math.sin(time * 3));
       wings(f, bird, -Math.PI / 2, 1.16, Math.sin(time * 7) * 0.29, sun, alpha);
       f.star(bird, 0.91, sun, alpha);
@@ -224,7 +272,7 @@ function zone(f: Radiance, z: Zone, time: number, enemy: boolean) {
       f.ink.band(p, r, 1.24, mint, 0.14 * alpha, 0);
       const wave = (time * 0.56) % 1;
       f.ink.band(p, r * wave, 0.48, ivory, 0.5 * alpha * (1 - wave), 0);
-      break;
+      return;
     }
     case 'shrine': {
       const color = enemy ? 0xff6d63 : mint;
@@ -254,12 +302,14 @@ function zone(f: Radiance, z: Zone, time: number, enemy: boolean) {
     }
     case 'timeBomb': {
       const fuse = sat(1 - remain / 3);
-      f.ink.band(p, r, 0.055, purple, 0.7 * alpha);
-      f.ink.band(p, r * fuse, 0.075, sun, 0.9 * alpha);
-      const orb = up(p, 2.15 + 0.15 * Math.sin(time * 9));
-      f.crystal(up(orb, -0.35), up(orb, 0.35), 0.32, 0x4a1c88, purple, ivory, alpha);
-      f.star(orb, 0.65, sun, alpha, time * 5);
-      break;
+      countdown(f, p, r, fuse, enemy ? 0xff5948 : purple, true);
+      const hand = (fuse - 0.25) * tau;
+      f.ink.line(p, along(p, hand, r - 0.42), 0.12, sun, 0.93, 0.042, 1, ivory);
+      f.ink.line(p, along(p, hand / 12, r * 0.42), 0.14, sun, 0.93, 0.062, 1);
+      const orb = z.targetId < 0 ? up(p, 0.72) : front(up(p, 2.35), 1.06);
+      f.crystal(up(orb, -0.39), up(orb, 0.39), 0.35, 0x4a1c88, purple, ivory);
+      f.flare(orb, 0.56 + 0.65 * fuse, sun, 0.84, hand);
+      return;
     }
     case 'droppedAxe': {
       f.ink.band(p, r, 0.055, mint, 0.88 * alpha);
@@ -272,28 +322,36 @@ function zone(f: Radiance, z: Zone, time: number, enemy: boolean) {
     }
     case 'eyeOfDestruction':
     case 'arcaneBarrage': {
-      const dur = z.kind === 'eyeOfDestruction' ? 0.528 : 0.627;
+      const dur = Math.round((z.kind === 'eyeOfDestruction' ? 0.528 : 0.627) * HZ) / HZ;
       const charge = sat(1 - remain / dur);
       const c = enemy ? 0xff7054 : ice;
-      f.pool(p, r, c, 0.28 + 0.32 * charge);
-      f.ink.band(p, r, 0.08, c, 0.95);
-      f.ink.band(p, r * (1 - charge * 0.85), 0.09, ivory, 0.92);
+      countdown(f, p, r, charge, c);
+      const core = up(p, 0.26 + 3.6 * (1 - charge) ** 2);
+      f.light.stream([core, up(core, 2.9)], 0.82, 0.15, c, charge * 0.8);
+      f.flare(core, 0.44 + 0.86 * charge, c, charge);
       if (z.kind === 'eyeOfDestruction') {
-        f.ink.band(p, 1.25, 0.06, sun, 0.9);
+        f.ink.band(p, 1.25, 0.067, sun, 0.96);
+        f.ink.band(p, 1.2, 1.2, c, 0.32, 0.12);
       }
-      break;
+      return;
     }
     case 'explosiveBomb': {
       const stacks = z.stacks ?? 0;
-      const ringR = Math.min(3.2, r);
-      f.ink.band(p, ringR, 0.05, sun, 0.62);
-      const bombPos = up(p, 2.25);
+      // The charge can go off early at four stacks. Its blast radius doubles
+      // on towers, so use the zone itself for the outer boundary.
+      const color = enemy ? 0xff5948 : sun;
+      const fuse = sat(1 - remain / 4);
+      countdown(f, p, r, fuse, color);
+      const bombPos = front(up(p, r > 3 ? 3.4 : 2.2), r > 3 ? 1.8 : 1);
       f.crystal(up(bombPos, -0.32), up(bombPos, 0.32), 0.28 + stacks * 0.05, 0x7c2c10, 0xff7820, sun);
-      for (let i = 0; i < stacks; i++) {
-        const a = (i * tau) / 4 + time * 4;
-        f.star(along(bombPos, a, 0.65), 0.38, sun);
+      f.light.sprite(bombPos, 0.78 + stacks * 0.19, color, 0.6 + fuse * 0.4);
+      for (let i = 0; i < 4; i++) {
+        const a = ((i - 1) * tau) / 4;
+        const pip = along(bombPos, a, 0.68);
+        f.ink.sprite(pip, 0.25, 0x391a2b, 1);
+        if (i < stacks) f.star(pip, 0.48, sun);
       }
-      break;
+      return;
     }
   }
   if (enemy && z.kind !== 'shrine' && z.kind !== 'droppedAxe')
@@ -321,7 +379,7 @@ export function fields(
       (player && enemy && (z.kind === 'vision' || !game.hasVision(team, z)))
     )
       continue;
-    zone(f, z, time, enemy);
+    zone(f, z, time, enemy, game.get(z.fromId));
   }
   for (const th of game.thralls) {
     const ally = th.team === team;
@@ -352,12 +410,36 @@ export function fields(
 export function enchant(f: Radiance, u: Unit, p: Vec, now: number, rotation: number) {
   const time = now / HZ;
   const center = up(p, 1.15);
+  if (now < u.releaseAt && (u.casting || u.winding !== -1)) {
+    const t = sat((now - u.attackAt) / Math.max(1, u.releaseAt - u.attackAt));
+    const angle = Math.PI / 2 - rotation;
+    const tint = heroTint[u.hero];
+    const hand = front(along(center, angle, 0.8, 0, 0.16), 0.82);
+    const size = u.casting ? 1.1 : 0.62;
+    f.star(hand, size * (0.48 + t * 0.63), tint, t, -angle);
+    f.light.sprite(hand, size, tint, 0.55 * t);
+    if (u.casting && !f.reducedMotion) {
+      // Small filaments drawn into the caster's hands just before release.
+      for (let i = 0; i < 6; i++) {
+        const a = (i * tau) / 6 + t * 0.78;
+        const d = (1 - t) * (0.94 + noise(i + u.id) * 0.68);
+        const spark = along(hand, a, d);
+        f.ink.line(along(hand, a - 0.12, d + 0.38), spark, 0.01, tint, 0, 0.075, t, ivory);
+        f.star(spark, 0.23, tint, t);
+      }
+    }
+  }
   if (u.recall) recall(f, p, u, time);
   if (u.totalShield > 0 || u.stasis > 0) {
     const color = u.stasis ? sun : u.hero === 'lancelot' ? 0x72b7ff : mint;
     const r = 1.39 + 0.042 * Math.sin(time * 4);
     f.ink.sprite(center, r, color, 0.84, 4);
     f.light.sprite(center, r, color, 0.34, 4);
+    const hit = sat(1 - (now - u.lastHit) / 6);
+    if (hit > 0 && !f.reducedMotion) {
+      f.light.sprite(front(center, r), r * (1.12 - 0.21 * hit), color, hit, 7);
+      f.wave(p, r * (1.71 - hit), color, hit);
+    }
     slash(f, center, 2 * time, r, 2.35, 0.117, color, 0.92, 0.64);
     if (u.stasis) {
       sigil(f, p, 1.68, -time * 0.5, sun, 0.88, 6);
@@ -397,7 +479,7 @@ export function enchant(f: Radiance, u: Unit, p: Vec, now: number, rotation: num
         0,
         0.09 * Math.sin(i * 2.4 + time * 5),
       );
-      f.star(point, 0.4, sun, 1, i);
+      f.star(front(point, 0.48), 0.51, sun, 1, i);
     }
   }
   if (u.charm) {
@@ -437,13 +519,7 @@ export function enchant(f: Radiance, u: Unit, p: Vec, now: number, rotation: num
   }
   if (u.wBreathTicks > 0) {
     const dir = Math.atan2(u.wBreathDz, u.wBreathDx);
-    for (let j = -2; j <= 2; j++) {
-      const a = dir + j * 0.22;
-      const s = up(p, 1.1);
-      const end = along(s, a, 4.6);
-      f.light.line(s, end, 0.36, 0xff7018, 0.68, 0.92, 0.25);
-      f.ink.line(s, end, 0.18, sun, 0.9, 0.48, 0.4, 0xff4c10);
-    }
+    flames(f, along(up(p, 1.31), dir, 0.36), dir, 4.64, time);
   }
   if (u.qChargeAt >= 0 || u.rBarrageShots > 0) {
     sigil(f, p, u.rBarrageShots > 0 ? 2.1 : 1.4, time * 2.5, ice, 0.92, 8);

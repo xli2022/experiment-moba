@@ -6,7 +6,7 @@ import { heroes } from '../game/heroes';
 import { pt, towards, clamp, clearTrees, LIMIT, type Point } from '../game/map';
 import { Radiance, world, sat, type Vec } from './radiance';
 import { capture, impact, judgment, phase, type Animation } from './impacts';
-import { projectile, mint } from './spellArt';
+import { heroTint, projectile, mint } from './spellArt';
 import { DashTrail, enchant, fields, mark, towerLock } from './enchantments';
 import { guide } from './guides';
 import { Actor, lights } from './actors';
@@ -52,6 +52,7 @@ const heightOf = (u: Unit) =>
 // Wing tips can project well above a creature's head. Keep the click
 // regions tied to the body while giving its health bar more clearance.
 function labelHeight(u: Unit) {
+  if (u.kind === 'hero') return heightOf(u) + 0.39;
   if (u.kind === 'minion') return heightOf(u) + (u.troop === 'siege' ? 0.38 : 0.48);
   if (u.kind !== 'monster') return heightOf(u);
   switch (u.monsterKind) {
@@ -73,6 +74,7 @@ const point = (u: Point) => pt(u.x, u.z);
 interface Visual {
   root: T.Object3D;
   actor?: Actor;
+  bar?: HeroBar;
   trail?: DashTrail;
   shadow: T.Mesh;
   prev: Point;
@@ -81,6 +83,31 @@ interface Visual {
   shown: boolean;
   step: number;
 }
+
+// Keep the solid edge exact. Only the pale segment showing recently lost HP
+// lingers, and it never survives a trip through fog or a respawn.
+class HeroBar {
+  lift = 0;
+  private hp = 0;
+  private before = 0;
+  private hit = 0;
+
+  update(hp: number, tick: number, continuous: boolean) {
+    if (!continuous) {
+      this.lift = 0;
+      this.before = hp;
+    } else if (hp < this.hp) {
+      this.before = this.trail(tick);
+      this.hit = tick;
+    }
+    this.hp = hp;
+  }
+  trail(now: number) {
+    const t = sat(1.35 - (now - this.hit) / (0.38 * HZ));
+    return this.hp + Math.max(0, this.before - this.hp) * t * t;
+  }
+}
+
 const back = new T.Color('#102c35');
 
 function shadowGeometry() {
@@ -107,6 +134,7 @@ export class BattleView {
   camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 220);
   private templates = new Map<string, T.Object3D>();
   private visuals = new Map<number, Visual>();
+  private labelRows: { x: number; top: number; gap: number }[] = [];
   private shadow = shadowGeometry();
   private sun = new T.DirectionalLight(0xffebcb, 2.56);
   private lightDirection = new T.Vector3(38, 57, -24).normalize();
@@ -225,7 +253,7 @@ export class BattleView {
     let root: T.Object3D, actor: Actor | undefined;
     const side = u.team === this.team ? 0 : 1;
     if (u.kind === 'hero') {
-      actor = new Actor(u.hero, true);
+      actor = new Actor(u.hero, true, heroTint[u.hero]);
       root = actor.root;
       root.scale.setScalar(heroes[u.hero].kit === 'archer' ? 1.94 : 1.91);
       actor.mixer.update(0.1 * u.id);
@@ -281,6 +309,7 @@ export class BattleView {
     return {
       root,
       actor,
+      bar: actor ? new HeroBar() : undefined,
       trail:
         actor && (u.hero === 'masamune' || u.hero === 'connie' || u.hero === 'leif')
           ? new DashTrail()
@@ -309,6 +338,7 @@ export class BattleView {
       v.moving = (v.prev.x - u.x) ** 2 + (v.prev.z - u.z) ** 2 > 16;
       v.prev = point(u);
       const show = !this.player || g.visible(this.team, u);
+      v.bar?.update(u.hp, g.tick, show && v.shown && u.alive && !init);
       v.trail?.update(u, g.tick, show && v.shown && !init);
       if (show) this.seen.add(u.id);
       if (
@@ -429,12 +459,12 @@ export class BattleView {
     ctx.lineWidth = width;
     ctx.stroke();
   }
-  private text(str: string, x: number, y: number, size: number, color: string) {
+  private text(str: string, x: number, y: number, size: number, color: string, bold = false) {
     const ctx = this.ctx;
-    ctx.font = `700 ${size}px Manrope`;
+    ctx.font = bold ? `${size}px "Lilita One", Manrope` : `700 ${size}px Manrope`;
     ctx.textAlign = 'center';
     ctx.strokeStyle = '#04121ced';
-    ctx.lineWidth = 3;
+    ctx.lineWidth = bold ? 4 : 3;
     ctx.lineJoin = 'round';
     ctx.strokeText(str, x, y);
     ctx.fillStyle = color;
@@ -460,7 +490,7 @@ export class BattleView {
     ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
   }
 
-  private label(u: Unit, now: number) {
+  private label(u: Unit, now: number, dt = 0) {
     // Fallen inhibitor / nexus turret respawn timer badge
     if (!u.alive) {
       if (
@@ -520,13 +550,36 @@ export class BattleView {
                 : 78) * size,
       h = (neutral ? (isEpic ? 8 : isLargeM ? 5 : 3) : u.kind === 'minion' ? 3 : 6) * size;
     const left = Math.floor(x - w * 0.5);
-    const top = Math.floor(y);
+    let top = Math.floor(y);
+    if (unit.bar) {
+      // Place the nearest heroes first. Let labels settle back to their
+      // anchors after a scrum instead of snapping down over the other names.
+      const bar = unit.bar;
+      const decay = this.reducedMotion.matches ? 0 : Math.exp(-17 * dt);
+      top -= Math.floor(bar.lift * decay);
+      for (const row of this.labelRows) {
+        if (Math.abs(row.x - x) < w + 21 && Math.abs(row.top - top) < row.gap)
+          top = row.top - row.gap;
+      }
+      if (y >= 20) top = Math.max(20, top);
+      else top = Math.floor(y);
+      bar.lift = Math.floor(y) - top;
+      this.labelRows.push({ x, top, gap: mine ? 51 : Math.ceil(21 + 14 * size) });
+      this.labelRows.sort((a, b) => b.top - a.top);
+    }
 
     const hasRes = hero && heroes[u.hero].resource !== 'none';
     ctx.fillStyle = '#030e19';
     ctx.fillRect(left - 1, top - 1, w + 2, h + (hasRes ? 5 : 2));
     ctx.fillStyle = '#3a2835';
     ctx.fillRect(left, top, w, h);
+    if (unit.bar && !this.reducedMotion.matches) {
+      const trail = unit.bar.trail(now);
+      if (trail > u.hp) {
+        ctx.fillStyle = '#ffe9a5';
+        ctx.fillRect(left, top, w * sat(trail / u.max), h);
+      }
+    }
     ctx.fillStyle = color;
     ctx.fillRect(left, top, (w * u.hp) / u.max, h);
 
@@ -581,6 +634,8 @@ export class BattleView {
     }
 
     if (hero) {
+      ctx.fillStyle = '#ffffff4a';
+      ctx.fillRect(left, top, (w * u.hp) / u.max, 1);
       if (hasRes) {
         const res = heroes[u.hero].resource;
         ctx.fillStyle = res === 'energy' ? '#3a2d08' : '#092b44';
@@ -779,6 +834,7 @@ export class BattleView {
     const ctx = this.ctx;
     const places: { x: number; y: number }[] = [];
     const pixel = clamp(this.scale / 34, 1.24, 0.86);
+    const reduced = this.reducedMotion.matches;
     for (const e of this.effects) {
       const t = phase(e, now);
       if (t >= 1) continue;
@@ -808,16 +864,18 @@ export class BattleView {
             ? 'Plate Broken!'
             : String(e.value) + (e.crit ? '!' : '');
       const emphasis = e.crit || e.value > 190;
-      const size = (emphasis ? 18 : damage ? 14 : 15) * pixel;
-      const x = b.x + (mine ? -1 : 1) * (damage ? 24 + t * 15 : 0) * pixel;
-      let y = b.y - pixel * (18 + 41 * t + 9 * Math.sin(t * Math.PI));
+      const pop = reduced ? 0 : (emphasis ? 0.34 : 0.19) * (1 - sat(t * 3.9)) ** 2;
+      const size = (e.crit ? 21 : emphasis ? 18 : damage ? 14 : 15) * pixel * (1 + pop);
+      const drift = reduced ? 0 : Math.sin(t * Math.PI * 0.67);
+      const x = b.x + (mine ? -1 : 1) * (damage ? 33 + drift * 19 : 0) * pixel;
+      let y = b.y - pixel * (17 + (reduced ? 0 : t * 29 + drift * 7));
       for (const box of places)
         if (Math.abs(box.x - x) < 42 * pixel && Math.abs(box.y - y) < size + 1)
           y = box.y - size - 1;
       places.push({ x, y });
       places.sort((a, b) => b.y - a.y);
       ctx.globalAlpha = sat((1 - t) * 3.1);
-      this.text(value, x, y, Math.round(size * (1 + Math.max(0, 0.22 - t))), tint);
+      this.text(value, x, y, Math.round(size), tint, emphasis);
     }
     ctx.globalAlpha = 1;
   }
@@ -872,7 +930,7 @@ export class BattleView {
     this.sun.position.copy(target).addScaledVector(this.lightDirection, 100);
     const ctx = this.ctx;
     ctx.clearRect(0, 0, innerWidth, innerHeight);
-    this.magic.begin();
+    this.magic.begin(this.reducedMotion.matches);
     fields(this.magic, this.game, p, now, this.inView);
 
     for (const u of this.game.units) {
@@ -993,8 +1051,14 @@ export class BattleView {
     this.preview();
     this.combatText(now);
     for (const u of this.game.units) if (u.kind !== 'hero') this.label(u, now);
-    for (const u of this.game.heroes) if (u !== p) this.label(u, now);
-    if (p) this.label(p, now);
+    this.labelRows.length = 0;
+    const labels = this.game.heroes.filter((u) => u.alive && this.visuals.get(u.id)!.root.visible);
+    const depth = (u: Unit) => {
+      const v = this.visuals.get(u.id)!;
+      return v.root.position.z - v.bar!.lift * 0.008;
+    };
+    labels.sort((a, b) => depth(b) - depth(a));
+    for (const u of labels) this.label(u, now, dt);
     this.chart.draw(
       this.mini,
       this.game,

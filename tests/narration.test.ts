@@ -197,6 +197,96 @@ it('holds the camera on a collapsing Nexus without starting a last-second warnin
   expect(n.tick()?.cue).toBe('victoryRed');
 });
 
+it('keeps the camera on a live fight through off-screen news, then follows the next fight', () => {
+  const g = new Game();
+  const n = new Narrator(g);
+  const [a, b, c, d] = [g.heroes[0], g.heroes[5], g.heroes[1], g.heroes[6]];
+  Object.assign(a, pt(100, 0));
+  Object.assign(b, pt(0, 0));
+  Object.assign(c, pt(5100, 4800));
+  Object.assign(d, pt(5400, 4800));
+  g.tick = 100 * HZ;
+  g.effects = [event('hit', a.id, b.id, 60)];
+  expect(n.tick()?.focus).toBe(b);
+
+  // The casters can still report a result elsewhere without leaving this duel.
+  g.tick += 15 * HZ;
+  b.damageLog[a.id] = g.tick;
+  g.effects = [event('hit', a.id, b.id, 50), { ...event('fall', c.id, 7), b: pt(c.x, c.z) }];
+  expect(n.tick()?.title).toBe('First blood');
+  expect(n.focus).toBe(b);
+
+  g.tick += 8 * HZ;
+  g.effects = [event('hit', c.id, d.id, 80)];
+  n.tick();
+  expect(n.focus).toBe(d);
+});
+
+it('does not cut to a distant level-up a few seconds after changing lanes', () => {
+  const g = new Game();
+  const n = new Narrator(g);
+  Object.assign(g.heroes[0], pt(0, 0));
+  Object.assign(g.heroes[5], pt(200, 0));
+  g.tick = 100 * HZ;
+  g.effects = [event('hit', 0, 5, 42)];
+  n.tick();
+  expect(n.focus).toBe(g.heroes[5]);
+  g.tick += 8 * HZ;
+  g.heroes[6].level = 6;
+  g.effects = [event('level', 6, 6)];
+  n.tick();
+  expect(n.focus).toBe(g.heroes[5]);
+});
+
+it('prefers an ongoing exchange over a routine report when the camera is free to move', () => {
+  const g = new Game();
+  const n = new Narrator(g);
+  const [a, b] = [g.heroes[0], g.heroes[5]];
+  Object.assign(a, pt(0, 0));
+  Object.assign(b, pt(250, 0));
+  g.tick = 100 * HZ;
+  b.damageLog[a.id] = g.tick - 3;
+  g.heroes[6].level = 6;
+  g.effects = [event('level', 6, 6)];
+  expect(n.tick()?.title).toBe('Level six');
+  expect(n.focus).toBe(b);
+
+  // The next swing has started, but there is no hit event this tick.
+  g.tick += 15 * HZ;
+  a.winding = b.id;
+  g.heroes[7].level = 6;
+  g.effects = [event('level', 7, 7)];
+  n.tick();
+  expect(n.focus).toBe(b);
+});
+
+it('does not follow a recalled hero back to the fountain', () => {
+  const g = new Game();
+  const n = new Narrator(g);
+  const hero = g.heroes.find((h) => h === n.focus)!;
+  Object.assign(hero, pt(500, 100), { recall: 1 });
+  g.tick++;
+  n.tick();
+  Object.assign(hero, pt(-6800, 6800), { recall: 0 });
+  g.tick++;
+  n.tick();
+  expect(n.focus).toEqual(pt(500, 100));
+});
+
+it('keeps a level-up call on the field when it coincides with the last tick of recall', () => {
+  const g = new Game();
+  const n = new Narrator(g);
+  const hero = g.heroes.find((h) => h === n.focus)!;
+  Object.assign(hero, pt(300, 0), { level: 6, recall: 1 });
+  g.tick = 100 * HZ;
+  g.effects = [event('level', hero.id, hero.id, 6)];
+  expect(n.tick()?.title).toBe('Level six');
+  g.step({ tick: g.tick, orders: [], leavers: [] });
+  n.tick();
+  expect(hero.inFountain).toBe(true);
+  expect(n.focus).toEqual(pt(300, 0));
+});
+
 it('resumes the call if the Nexus survives the finishing push', () => {
   const g = new Game();
   const n = new Narrator(g);

@@ -170,6 +170,132 @@ it('hides unseen launches, shows a visible hit, and expires it without drawing',
   expect(capture(active, g, player, visible)).toHaveLength(0);
 });
 
+it('only gives a critical hit a directional cut when the attacker was visible', () => {
+  const { g, player, enemy } = duel('fee');
+  const f = new Radiance();
+  const render = (x: number, visible: boolean) => {
+    g.effects = [
+      {
+        kind: 'hit',
+        from: enemy.id,
+        to: player.id,
+        a: pt(x, 0),
+        b: pt(0, 0),
+        value: 250,
+        crit: true,
+      },
+    ];
+    const seen = new Set([player.id]);
+    if (visible) seen.add(enemy.id);
+    const [hit] = capture([], g, player, seen);
+    f.begin();
+    impact(f, hit, 0.1, 1, world(hit.b));
+    f.finish(1 / HZ);
+    expect(vertices(f)).toBeGreaterThan(0);
+    const geo = f.ink.mesh.geometry;
+    const pos = geo.getAttribute('position');
+    return Array.from({ length: geo.drawRange.count }, (_, i) => pos.getX(i));
+  };
+  expect(render(-500, false)).toEqual(render(500, false));
+  expect(render(-500, true)).not.toEqual(render(500, true));
+});
+
+it('keeps fire breath visible with less motion and stops the windup when cancelled', () => {
+  const { g, player, enemy } = duel('leif');
+  const f = new Radiance();
+  const draw = (reduce: boolean) => {
+    f.begin(reduce);
+    enchant(f, player, world(player), 2, Math.PI / 2);
+    f.finish(2 / HZ);
+    return vertices(f);
+  };
+  const idle = draw(false);
+  Object.assign(player, { winding: enemy.id, attackAt: 0, releaseAt: 4 });
+  expect(draw(false)).toBeGreaterThan(idle);
+  player.cancelAttack();
+  expect(draw(false)).toBe(idle);
+  Object.assign(player, { wBreathTicks: 9, wBreathDx: 100 });
+  const hash = g.checksum();
+  const normal = draw(false);
+  const reduced = draw(true);
+  expect(reduced).toBeGreaterThan(idle);
+  expect(reduced).toBeLessThan(normal);
+  expect(f.ink.mesh.material.uniforms.seconds.value).toBe(0);
+  expect(g.checksum()).toBe(hash);
+});
+
+it('keeps the charge warning at the full tower blast radius through its entire fuse', () => {
+  const { g, player } = duel('connie');
+  const tower = g.units.find((u) => u.kind === 'tower' && u.team !== player.team)!;
+  g.zones.push({
+    id: 1,
+    kind: 'explosiveBomb',
+    fromId: player.id,
+    team: player.team,
+    x: tower.x,
+    z: tower.z,
+    radius: 600,
+    until: 4 * HZ,
+    nextTick: 0,
+    damage: 0,
+    slowPct: 0,
+    targetId: tower.id,
+    stacks: 3,
+  });
+  const f = new Radiance();
+  for (const now of [0, HZ * 2, HZ * 4 - 0.1]) {
+    f.begin(true);
+    fields(f, g, undefined, now, () => true);
+    f.finish(now / HZ);
+    expect(vertices(f)).toBeGreaterThan(0);
+    const geo = f.ink.mesh.geometry;
+    const pos = geo.getAttribute('position');
+    let radius = 0;
+    for (let i = 0; i < geo.drawRange.count; i++)
+      radius = Math.max(radius, pos.getX(i) - tower.x / 100);
+    expect(radius).toBeCloseTo(6);
+  }
+});
+
+it('reserves the airborne scout for Fee and hides enemy sight markers from players', () => {
+  const { g, player, enemy } = duel('fee');
+  const bolton = g.heroes.find((u) => u.hero === 'bolton')!;
+  const f = new Radiance();
+  const sight = (caster: typeof player) => {
+    g.zones = [
+      {
+        id: 1,
+        kind: 'vision',
+        fromId: caster.id,
+        team: caster.team,
+        x: 0,
+        z: 0,
+        radius: 500,
+        until: 2 * HZ,
+        nextTick: 0,
+        damage: 0,
+        slowPct: 0,
+        targetId: -1,
+      },
+    ];
+    f.begin();
+    fields(f, g, undefined, 1, () => true);
+    f.finish(1 / HZ);
+    expect(vertices(f)).toBeGreaterThan(0);
+    const geo = f.ink.mesh.geometry;
+    const pos = geo.getAttribute('position');
+    let height = 0;
+    for (let i = 0; i < geo.drawRange.count; i++) height = Math.max(height, pos.getY(i));
+    return height;
+  };
+  expect(sight(bolton)).toBeLessThan(0.2);
+  expect(sight(player)).toBeGreaterThan(2);
+  f.begin();
+  fields(f, g, enemy, 1, () => true);
+  f.finish(1 / HZ);
+  expect(vertices(f)).toBe(0);
+});
+
 it('drops the dash trail the instant its caster disappears', () => {
   const { player } = duel('masamune');
   const trail = new DashTrail(),

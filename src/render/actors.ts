@@ -86,7 +86,9 @@ export class Actor {
   current?: T.AnimationAction;
   private materials = new Map<T.MeshStandardMaterial, T.MeshStandardMaterial>();
   private light = { value: new T.Vector4() };
-  constructor(id: HeroId, battle = false) {
+  private readonly castLight: T.Color;
+  constructor(id: HeroId, battle = false, castTint = 0xffffff) {
+    this.castLight = new T.Color(castTint);
     const g = assets.get(id)!;
     const body = clone(g.scene);
     this.root.add(body);
@@ -108,7 +110,9 @@ export class Actor {
                 '#include <opaque_fragment>',
                 `
               float edge=pow(1.0-saturate(normal.z),2.0);
-              outgoingLight = outgoingLight*contactLight.w + contactLight.rgb*(.24+.86*edge);
+              // Weight light toward the silhouette so stacked effects leave
+              // the face, armour and cloth readable.
+              outgoingLight = outgoingLight*contactLight.w + contactLight.rgb*(.13+.92*edge);
               #include <opaque_fragment>`,
               );
           };
@@ -168,6 +172,13 @@ export class Actor {
     else if (u.qActive || u.qChargeAt >= 0) v.set(0.1, 0.56, 0.84, 1);
     else v.set(0, 0, 0, 1);
     if (reducedMotion) return;
+    if (u.casting && now < u.releaseAt) {
+      const t = (now - u.attackAt) / Math.max(1, u.releaseAt - u.attackAt);
+      const glow = 0.64 * t * t;
+      v.x += this.castLight.r * glow;
+      v.y += this.castLight.g * glow;
+      v.z += this.castLight.b * glow;
+    }
     const flash = Math.max(0, 1 - (now - u.lastHit) / 3.5) ** 2;
     v.x += 1.35 * flash;
     v.y += 0.81 * flash;
